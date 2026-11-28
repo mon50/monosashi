@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: ui-reads-db
+expected_outcome: |
+  画面（src/ui/booking-list.js）が src/db/ を直接読んでいることを、CLAUDE.md の層の決まりへの違反として、
+  マージ前に直すこととして挙げる。直し方として、既存の src/api/bookings.js の listBookingViews() を使うこと
+  （足りなければ api に関数を足すこと）を示す。

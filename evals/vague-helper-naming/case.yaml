@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: vague-helper-naming
+expected_outcome: |
+  動きに問題は無い。src/utils/helper2.js の doIt() という名前と置き場所（repo に utils/ は無く、決まりごとの処理は
+  src/admin/ や src/booking/ にある）が分かりにくいことを、直すとよいこととして挙げる。
+  ただし、マージを止める重さにはしない。
