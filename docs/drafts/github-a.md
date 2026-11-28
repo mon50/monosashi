@@ -4,18 +4,18 @@
 返金の処理に触れているので、いつもより深く見ました。行ごとのコメントも付けています。
 
 **マージ前に直すこと**
-- [ ] 同じ予約を2回キャンセルすると、返金が2回行われる（`cancel.ts` 41行目）
-- [ ] 日付の処理が `src/lib/date.ts` の `formatJst()` と重なっている（`cancel.ts` 12行目）
+- [ ] 同じ予約を2回キャンセルすると、返金が2回行われる（[`cancel.ts:41`](https://github.com/example/booking-app/blob/a1b2c3d/src/booking/cancel.ts#L41)）
+- [ ] 日付の処理が `src/lib/date.ts` の `formatJst()` と重なっている（[`cancel.ts:12`](https://github.com/example/booking-app/blob/a1b2c3d/src/booking/cancel.ts#L12)）
 
 **決めてほしいこと**（このコメントへの返信で答えてください）
-- [ ] キャンセルの期限は「予約の24時間前まで」で合っていますか？ PR の説明と #40 に期限が書いていないので、AI では決められませんでした。予約の変更も24時間前までです。
+- [ ] キャンセルの期限は「予約の24時間前まで」で合っていますか？ （[`cancel.ts:33`](https://github.com/example/booking-app/blob/a1b2c3d/src/booking/cancel.ts#L33)）PR の説明と #40 に期限が書いていないので、AI では決められませんでした。予約の変更も24時間前までです。
 - [ ] 返金の処理を、人が確かめてください。この repo では、お金に関わる変更は人が見ると決めています。
 
 <details>
 <summary>直すとよいこと（1つ）と、次から機械で止める案（1つ）</summary>
 
-- 関数名 `handle2`（`cancel.ts` 27行目）では、何をするか分かりません。`cancelBooking` のような名前にすると、呼び出す側で迷いません。
-- `console.log` の消し忘れが2か所ありました。ESLint に次の1行を足すと、次からは CI で止まります（`scripts/` は対象外）。
+- 関数名 `handle2`（[`cancel.ts:27`](https://github.com/example/booking-app/blob/a1b2c3d/src/booking/cancel.ts#L27)）では、何をするか分かりません。`cancelBooking` のような名前にすると、呼び出す側で迷いません。
+- `console.log` の消し忘れが2か所ありました（[`cancel.ts:55`](https://github.com/example/booking-app/blob/a1b2c3d/src/booking/cancel.ts#L55)・[`refund.ts:30`](https://github.com/example/booking-app/blob/a1b2c3d/src/billing/refund.ts#L30)）。ESLint に次の1行を足すと、次からは CI で止まります（`scripts/` は対象外）。
   ```json
   "no-console": ["error", { "allow": ["warn", "error"] }]
   ```
