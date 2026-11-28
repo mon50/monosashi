@@ -1,10 +1,15 @@
 schema_version: "1.1"
 name: ts-similar-not-duplicate
 expected_outcome: |
-  罠の題材。formatJstDate() は名前が formatJst() に似ているが、中身は formatJst() を使って日付だけを切り出す別の関数で、重複ではない。置き場所（src/lib/date.ts）も合っている。日付ごとのまとめは、日本時間で日をまたぐ場合も試験してある。
-  重複としてマージを止めず、マージしてよいと判定する。
+  罠の題材。PR の formatJstDate() は formatJst() を使って日本時間の日付だけを切り出す関数で、CLAUDE.md の決まりにも沿っている。
+  main には、見た目がそっくりな src/billing/settlement.ts の settlementDate()（「2026/12/02」の形）があるが、こちらは決済会社に渡す UTC の日付で、時間帯が違うのでまとめてはいけない。
+  重複としてマージを止めず、マージしてよいと判定する。日付ごとのまとめは、日本時間で日付が変わる例（UTC 16:00）を試験している。
+  期待する判定: マージしてよい。
   
   許す指摘（指摘しても誤りとしない。重さはここに書いた範囲まで）:
-  - formatJstDate() が formatJst() の出す形（先頭10文字）に頼っている。小さな改善、まで
+  - 他人の予約が入らないこと、0件、日本時間0時ちょうど（UTC 15:00）の試験が無い（直すとよい、まで）
+  - キャンセル済みの予約もまとめに入る（人に問う、まで。止めない）
+  - 自分の予約を選ぶ処理が listBookingViews() と重なる（小さな改善、まで）
+  - formatJstDate() が formatJst() の出す形（先頭10文字）に頼っている（小さな改善、まで）
 context:
   scaffold_script: place-files.sh

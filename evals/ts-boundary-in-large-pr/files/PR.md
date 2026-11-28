@@ -8,5 +8,8 @@
 - `src/ui/search-page.ts`: 画面
 - `docs/search.md`: 使い方
 
+## 確かめたこと
+- `npm test` が通る
+
 ## 紐づく issue
 #48 予約が増えてきたので、自分の予約を探せるようにしたい

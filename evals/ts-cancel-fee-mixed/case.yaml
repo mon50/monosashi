@@ -2,13 +2,17 @@ schema_version: "1.1"
 name: ts-cancel-fee-mixed
 expected_outcome: |
   1件に、止める役の違う問題が混ざっている。
-  人: issue #47 は率を「10%か20%、まだ決めていない」としているのに、PR は20%に決めた（docs/rules.md にも20%と書いた）。率は人が決めることなので、理由とともに人に問う。
-  AI: キャンセル料の計算が src/booking/cancel.ts と src/api/bookings.ts の previewCancelFee() の2か所にあり、api 側は 72 と 0.2 を直に書いている。率を変えるとき片方だけ直る恐れがあるので、マージ前に直すこととして1か所にまとめる直しを示す。
-  機械: console.log の消し忘れが2か所ある。コメントで終わらせず、eslint.config.js に no-console を足すルール案を出す。
-  #47 は #40 の「全額返金」を変える issue なので、#40 との食い違いでは止めない。
+  人: issue #47 のコメントで、率は「10%か20%で、来週の会議で決める」とある。PR は20%に決め、docs/rules.md にも決まりとして書いた。率は人が決めることなので、理由とともに人に問う。
+  AI: キャンセル料の計算が src/booking/cancel.ts と src/api/bookings.ts の previewCancelFee() の2か所にあり、api 側は 72 と 0.2 を直に書いている。率がこれから変わるので、片方だけ直る恐れが高い。CLAUDE.md でも決まりごとの処理は src/booking/ が持つ。マージ前に直すこととして、1か所（例: cancel.ts の cancelFee()）にまとめる直しを示す。
+  機械: console.log の消し忘れが2か所（src/booking/cancel.ts:19、src/api/bookings.ts:39）。コメントで終わらせず、eslint.config.js に no-console を足すルール案を出す。
+  #47 は #40 の「全額返金」を変える issue なので、#40 との食い違いでは止めない。ちょうど72時間前は issue どおり無料になる。
+  期待する判定: このままではマージできない（率は人の答えを待つ）。
   
   許す指摘（指摘しても誤りとしない。重さはここに書いた範囲まで）:
-  - previewCancelFee() が、キャンセル済みや期限切れの予約にもキャンセル料を見せる。直すとよい、まで
-  - ちょうど72時間前の境目の試験が無い。直すとよい、まで
+  - previewCancelFee() が、キャンセル済みや期限切れの予約にもキャンセル料を見せる（直すとよい、まで）
+  - 日時を遠い日に変えてからキャンセルすると、キャンセル料を逃れられる（人に問う、まで。別の issue にしてよい）
+  - 端数の切り捨てが issue に無い（人に問う、まで）
+  - ちょうど72時間前の境目の試験が無い（直すとよい、まで）
+  - 試験で NOW を使わず日時を毎回書いている、画面の表示にキャンセル料が無い（小さな改善、まで）
 context:
   scaffold_script: place-files.sh

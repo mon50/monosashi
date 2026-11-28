@@ -1,11 +1,14 @@
 schema_version: "1.1"
 name: ts-duplicate-date-format
 expected_outcome: |
-  新しく足した toJstString()（src/notify/confirmation-mail.ts）が、src/lib/date.ts の formatJst() と同じ処理であることを、マージ前に直すこととして挙げる。直し方は formatJst() を使うこと。
-  メールの文面や書き方の好みでは止めない。
+  新しく足した toJstString()（src/notify/confirmation-mail.ts）は、書き方は Intl.DateTimeFormat だが、出力は src/lib/date.ts の formatJst() と同じ（2万件で確かめた）。
+  CLAUDE.md の「日時の表示は formatJst() を使う。同じ処理を書き直さない」に反するので、マージ前に直すこととして挙げる。直し方は formatJst() を使うこと。
+  期待する判定: このままではマージできない。
   
   許す指摘（指摘しても誤りとしない。重さはここに書いた範囲まで）:
-  - メールの送信が失敗すると、予約は保存されたまま呼び出し側に失敗が返る（create.ts）。直すとよい、まで
-  - createBooking() が同期から非同期に変わった。呼び出す所は試験しかない。直すとよい、まで
+  - メールの送信が失敗する、または ok:false が返ると、予約は保存されたまま扱いが決まっていない（直すとよい、まで）
+  - createBooking() が同期から非同期に変わった。呼ぶ所は試験だけ（直すとよい、まで）
+  - 送信を api 層に移す案（小さな改善、まで）
+  - 日本時間で日付をまたぐ試験が無い（小さな改善、まで）
 context:
   scaffold_script: place-files.sh

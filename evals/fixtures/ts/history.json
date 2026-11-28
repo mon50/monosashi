@@ -1,0 +1,10 @@
+[
+  {"author": "Mika Tanaka <mika@example.jp>", "date": "2026-11-05T09:21:00+09:00", "message": "予約を受ける仕組みを作る",
+   "paths": ["package.json", "tsconfig.json", "eslint.config.js", "CLAUDE.md", "src/db", "src/lib", "src/booking/create.ts", "test/helpers.ts", "test/date.test.ts", "test/create.test.ts", "src/notify"]},
+  {"author": "Ken Sato <ken@example.jp>", "date": "2026-11-12T18:03:00+09:00", "message": "キャンセルと返金を足す",
+   "paths": ["docs", "src/billing", "src/booking/cancel.ts", "test/cancel.test.ts"]},
+  {"author": "Ken Sato <ken@example.jp>", "date": "2026-11-20T10:40:00+09:00", "message": "予約の変更で差額を返金する",
+   "paths": ["src/booking/reschedule.ts", "src/admin"]},
+  {"author": "Mika Tanaka <mika@example.jp>", "date": "2026-11-24T14:55:00+09:00", "message": "予約の画面と最初の画面を足す",
+   "paths": ["src/api", "src/ui", "test/home.test.ts"]}
+]

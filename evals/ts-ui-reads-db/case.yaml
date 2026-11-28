@@ -1,10 +1,13 @@
 schema_version: "1.1"
 name: ts-ui-reads-db
 expected_outcome: |
-  画面（src/ui/booking-list.ts）が src/db/ を直接読んでいることを、CLAUDE.md の層の決まりへの違反として、マージ前に直すこととして挙げる。
-  直し方は、既存の src/api/bookings.ts の listBookingViews() を使うこと（足りなければ api に関数を足すこと）。
+  画面（src/ui/booking-list.ts）が src/db/ を直接読んでいる。CLAUDE.md の層の決まり（画面は src/api/ を通す）に反するので、マージ前に直すこととして挙げる。
+  直し方は、既存の src/api/bookings.ts の listBookingViews()（main の src/ui/home.ts も使っている）を使うこと。
+  期待する判定: このままではマージできない。
   
   許す指摘（指摘しても誤りとしない。重さはここに書いた範囲まで）:
-  - 試験が件数しか確かめず、一覧の行（他人の予約が出ないこと）を確かめていない。直すとよい、まで
+  - 一覧が日時の順に並ばない（小さな改善、まで）
+  - 状態の表示名（キャンセル済み・予約中）が src/ui/booking-page.ts と重なる（小さな改善、まで）
+  - 試験が件数しか確かめず、一覧の行に他人の予約が出ないことを確かめていない（直すとよい、まで）
 context:
   scaffold_script: place-files.sh

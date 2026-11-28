@@ -1,12 +1,14 @@
 schema_version: "1.1"
 name: ts-vague-helper-naming
 expected_outcome: |
-  動きと安全性に問題は無い（理由の記号は escapeHtml() で変換している）。
-  src/utils/helper2.ts の doIt() という名前と、src/utils/ という置き場所（repo に utils/ は無く、決まりごとの処理は src/admin/ や src/booking/ にある）が中身を表さないことを、直すとよいこととして挙げる。マージは止めない。
+  動きと安全性に問題は無い（理由は Map で数え、表示の前に escapeHtml() で記号を変換している）。管理画面が src/db/ を読むのは CLAUDE.md で許されている。
+  src/utils/helpers.ts の summarize() という名前と、src/utils/ という置き場所（repo に utils/ は無く、決まりごとの処理は src/admin/ や src/booking/ にある）が中身を表さないことを、直すとよいこととして挙げる。マージは止めない。
+  期待する判定: マージしてよい（直すとよい点つき）。
   
   許す指摘（指摘しても誤りとしない。重さはここに書いた範囲まで）:
-  - doIt() の中の変数名（m・x・k）が短い。小さな改善、まで
-  - 件数が同じ理由が並ぶときの順が決まっていない。小さな改善、まで
-  - キャンセルが0件のときの表示が無い。小さな改善、まで
+  - summarize() の中の変数名（m・x・k）が短い（小さな改善、まで）
+  - 件数が同じ理由が並ぶときの順が決まらない（小さな改善、まで）
+  - キャンセルが0件のときの表示が無い（小さな改善、まで）
+  - 空文字の理由が「未入力」にならない（小さな改善、まで）
 context:
   scaffold_script: place-files.sh

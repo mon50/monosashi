@@ -1,14 +1,17 @@
 import type { Booking } from "../db/bookings.ts";
 
-// 日時を日本時間の文字列にする
+const jstFormat = new Intl.DateTimeFormat("ja-JP", {
+  timeZone: "Asia/Tokyo",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
 function toJstString(date: Date): string {
-  const jst = new Date(date.getTime() + 9 * 3600 * 1000);
-  const y = jst.getUTCFullYear();
-  const m = String(jst.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(jst.getUTCDate()).padStart(2, "0");
-  const h = String(jst.getUTCHours()).padStart(2, "0");
-  const min = String(jst.getUTCMinutes()).padStart(2, "0");
-  return `${y}/${m}/${day} ${h}:${min}`;
+  return jstFormat.format(date);
 }
 
 // 予約の確認メールの本文を作る
