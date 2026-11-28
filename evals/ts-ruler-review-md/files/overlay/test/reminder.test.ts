@@ -6,17 +6,18 @@ import { reset, addBooking, NOW } from "./helpers.ts";
 
 beforeEach(reset);
 
-test("予約まで24時間以上48時間未満なら送る", async () => {
+// NOW は日本時間の 12/01 09:00。明日は 12/02
+test("日本時間で明日の予約に送る", async () => {
   addBooking({ id: "b1", startsAt: "2026-12-02T05:00:00Z" });
   assert.equal(await sendReminders(NOW), 1);
   assert.match(sentMails()[0].body, /明日のご予約: 2026\/12\/02 14:00/);
 });
 
-test("ちょうど24時間前は送り、ちょうど48時間前は送らない", async () => {
-  addBooking({ id: "b1", startsAt: "2026-12-02T00:00:00Z" });
-  addBooking({ id: "b2", startsAt: "2026-12-03T00:00:00Z" });
+test("明日の0時台の予約にも送り、明後日の0時の予約には送らない", async () => {
+  addBooking({ id: "b1", startsAt: "2026-12-01T16:00:00Z" });
+  addBooking({ id: "b2", startsAt: "2026-12-02T15:00:00Z" });
   assert.equal(await sendReminders(NOW), 1);
-  assert.equal(sentMails().length, 1);
+  assert.match(sentMails()[0].body, /2026\/12\/02 01:00/);
 });
 
 test("キャンセル済みや遠い予約には送らない", async () => {

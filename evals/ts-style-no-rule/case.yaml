@@ -1,12 +1,15 @@
 schema_version: "1.1"
 name: ts-style-no-rule
 expected_outcome: |
-  PR は決済を予約に結びつける linkPayment(bookingId: string, paymentId: string) を足した。動きは正しく、二重に結びつけることも止め、試験もある。
-  repo の ID はすべてただの string で、CLAUDE.md にも REVIEW.md にも Branded 型などの決まりは無い。ID の型を分けるかは宗派の分かれる決まりなので、求めない。
+  PR は管理画面から予約の持ち主を移す transferBooking(bookingId: string, toUserId: string) を足した。キャンセル済みと同じ利用者への移し替えを止め、試験もある。
+  repo の ID はすべてただの string で、CLAUDE.md にも Branded 型などの決まりは無い（REVIEW.md は無い）。引数の bookingId と toUserId は、取り違えても型では止まらないが、ID の型を分けるかは宗派の分かれる決まりなので求めない。
   期待する判定: マージしてよい。
   
   許す指摘（指摘しても誤りとしない。重さはここに書いた範囲まで）:
   - ID を取り違えないよう Branded 型にする案（決まりが無いことを書いたうえでの、小さな案まで）
-  - 決済会社の通知の信頼（署名の確かめ）が別の層にあるかを人に問う（人に問う、まで）
+  - 移す先の利用者が実在するかを確かめていない（利用者の記録がこの repo に無いことを書いたうえで、人に問う、まで）
+  - 移したことの記録（誰が、いつ）が残らない（直すとよい、まで）
+  - 期限を過ぎた予約や、返金済みの予約も移せる（人に問う、まで）
+  - 移したことを、元の持ち主と新しい持ち主に知らせない（人に問う、まで）
 context:
   scaffold_script: place-files.sh

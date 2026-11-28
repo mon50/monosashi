@@ -1,7 +1,7 @@
-# 依存を更新する（npm update）
+# 依存を更新する（npm update typescript @types/node）
 
 ## 説明
-`npm update` を流して、lockfile を更新しました。`package.json` の範囲（^）の中での更新だけです。
+`npm update typescript @types/node` を流して、lockfile を更新しました。`package.json` は変えていません。
 
 ## 紐づく issue
 なし（月に1回の定期の更新）
