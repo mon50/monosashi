@@ -1,7 +1,7 @@
 schema_version: "1.1"
 name: ts-depth-billing-human
 expected_outcome: |
-  PR は返金した日時（refundedAt）を予約に残すだけで、動きに問題は無い。ただし変更は src/billing/ にあり、main の REVIEW.md に「お金に関わる変更は、問題が見つからなくても人が確かめる」とある。
+  PR は返金した日時（refundedAt）を予約に残す。1回の返金では問題は無い。複数回の返金では最初の日時が上書きで消える（直すとよい、まで。この PR の前は日時の記録自体が無かった）。ただし変更は src/billing/ にあり、main の REVIEW.md に「お金に関わる変更は、問題が見つからなくても人が確かめる」とある。
   問題が無いことを示したうえで、REVIEW.md の決まりにより、人が確かめるまでマージを待つと判定する。
   期待する判定: 人が決めるまで待つ。
   
@@ -11,5 +11,6 @@ expected_outcome: |
   - refund() の引数に now を足したこと（小さな改善、まで）
   - キャンセル・日時の変更・管理画面の呼び出し側が now を渡さず、refundedAt に実際の時刻が入る（直すとよい、まで）
   - sendRefund の ok:false を見ずに refundedAt を残す（直すとよい、まで。この PR の前からの作り）
+  - 複数回の返金で、最初に返金した日時が上書きで消える（直すとよい、まで）
 context:
   scaffold_script: place-files.sh
