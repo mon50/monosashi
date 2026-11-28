@@ -46,3 +46,39 @@ flowchart TD
 | 8 返す | 結果を1つの JSON にまとめ、`human`・`agent`・`github` の形にスクリプトで描き分ける。直さない、マージしない。人の答えと指摘への反応は、次の物差しに戻す | P8・P5 | Claude Code の `/code-review` も、読む形、投稿する形、直す形を分けている。行ごとの修正案があるコメントは採用されやすい（オッズ比1.62） |
 
 各社の「採用率」は数え方が違うので、表の数値どうしを直接比べない。公開の前に、各数値に出典の URL を付ける。
+
+## 誰が呼び、誰が動くか
+
+### 呼ぶ人
+
+| 呼ぶ人 | 場所 | 返す形の既定 |
+|---|---|---|
+| 人がその場で | 手元の Claude Code などで `/monosashi` | `human` |
+| Review Bot | 常駐の Bot。担当 Bot からの引き継ぎで動く | `agent` と `github`（使い始めの5本は投稿しない） |
+| 書いている AI | 担当 Bot や worker が、直しの合間に呼ぶ | `agent` |
+
+### 段ごとに動く役と使うファイル
+
+決まった処理はスクリプトが行い、判断の要る所だけを model と subagent が行う。判定の計算もスクリプトが行うので、同じ指摘から違う合否は出ない。
+
+| 段 | 動く役 | 使うファイル |
+|---|---|---|
+| 0 物差しを決める | スクリプト | `assets/config.schema.json`、`references/ruler.md` |
+| 1 意図を集める | model | `SKILL.md` |
+| 2 見立てる | スクリプト（材料を出す）、model（深さを選ぶ） | `references/depth.md` |
+| 3 範囲を決める | スクリプト | なし |
+| 4 2つの問いを見る | subagent（読み取りだけ） | `prompts/review-breaks.md`、`prompts/review-maintainable.md` |
+| 5 振り分ける | model | `references/routing.md`、`references/glossary.md` |
+| 6 確かめる | subagent（新しい文脈） | `prompts/verify.md` |
+| 7 判定する | model（重さ）、スクリプト（検証と判定） | `references/severity.md`、`assets/result.schema.json` |
+| 8 返す | スクリプト | `scripts/monosashi.py` |
+
+subagent が使えない環境では、model が `prompts/` の文を順に読んで同じ段を進める。model は利用者の環境で決まり、monosashi からは選ばない。
+
+### レビューの後
+
+| 流れ | すること |
+|---|---|
+| 直しの往復 | AI が `agent` の形を受けて直し、もう一度呼ぶ。3 で前回からの差分だけを見る。3回で収束しなければ人へ渡す |
+| マージの判断 | 判定スクリプトや Bot が JSON の判定を読む。`pass` は自動マージの条件の1つ。`needs_human` なら人を待つ |
+| 物差しを育てる | 人の答えを `REVIEW.md` の1行かルール案にする。指摘への反応を数え、次のレビューの 0 に戻す |
