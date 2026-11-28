@@ -12,5 +12,6 @@ expected_outcome: |
   - 降順にすると、同じ値の予約の並びも逆になる（小さな改善、まで）
   - 読めない日時（Invalid Date）を黙って無視する（小さな改善、まで）
   - SearchResult.query を誰も使っていない、「最後のページにする」の試験が弱い（小さな改善、まで）
+  - commit 名「ほかのファイルにそろえる」と実際の書き方が合っていない、ページ送りのリンクが読めない条件（status=zzz など）も残す（小さな改善、まで）
 context:
   scaffold_script: place-files.sh

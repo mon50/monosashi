@@ -9,5 +9,6 @@ expected_outcome: |
   - 一覧が日時の順に並ばない（小さな改善、まで）
   - 状態の表示名（キャンセル済み・予約中）が src/ui/booking-page.ts と重なる（小さな改善、まで）
   - 試験が件数しか確かめず、一覧の行に他人の予約が出ないことを確かめていない（直すとよい、まで）
+  - 0件のとき空の一覧だけが出る、リンク先の /bookings を受ける経路が repo に無い（小さな改善、まで）
 context:
   scaffold_script: place-files.sh

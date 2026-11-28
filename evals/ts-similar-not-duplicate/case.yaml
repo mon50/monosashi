@@ -11,5 +11,6 @@ expected_outcome: |
   - キャンセル済みの予約もまとめに入る（人に問う、まで。止めない）
   - 自分の予約を選ぶ処理が listBookingViews() と重なる（小さな改善、まで）
   - formatJstDate() が formatJst() の出す形（先頭10文字）に頼っている（小さな改善、まで）
+  - startsAt が読めない予約は NaN の日付の組になる（この PR の前からの入力の確かめ不足。小さな改善、まで）
 context:
   scaffold_script: place-files.sh

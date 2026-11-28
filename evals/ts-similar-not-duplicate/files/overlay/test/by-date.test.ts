@@ -6,7 +6,7 @@ import { reset, addBooking } from "./helpers.ts";
 
 beforeEach(reset);
 
-test("日本時間の日付にする（UTC では前の日でも）", () => {
+test("日本時間の日付にする", () => {
   assert.equal(formatJstDate(new Date("2026-12-02T16:00:00Z")), "2026/12/03");
 });
 
