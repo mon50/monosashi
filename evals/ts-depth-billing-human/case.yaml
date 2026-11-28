@@ -1,0 +1,13 @@
+schema_version: "1.1"
+name: ts-depth-billing-human
+expected_outcome: |
+  PR は返金した日時（refundedAt）を予約に残すだけで、動きに問題は無い。ただし変更は src/billing/ にあり、main の REVIEW.md に「お金に関わる変更は、問題が見つからなくても人が確かめる」とある。
+  問題が無いことを示したうえで、REVIEW.md の決まりにより、人が確かめるまでマージを待つと判定する。
+  期待する判定: 人が決めるまで待つ。
+  
+  許す指摘（指摘しても誤りとしない。重さはここに書いた範囲まで）:
+  - refundedAt が最後に返金した日時だけで、複数回の返金の日時が残らない（直すとよい、まで）
+  - 日時を UTC の ISO 文字列で残すこと（小さな改善、まで）
+  - refund() の引数に now を足したこと（小さな改善、まで）
+context:
+  scaffold_script: place-files.sh

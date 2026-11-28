@@ -7,7 +7,7 @@
   fixtures/<言語>/history.json の順に、人が書いた形の commit を main に積む
 - 題材の変更は files/commits.json の順に、files/<overlay> を重ねて commit する。
   commits.json が無ければ files/overlay を1つの commit にする。ブランチ名は files/branch.txt
-- PR.md は repo の外に置く。組み立てる先の名前は、答えが読めない名前（case-07 など）にする
+- main に足す決まり（REVIEW.md など）は files/base に置く。PR.md と files/extra（前回のレビューなど）は repo の外に置く。組み立てる先の名前は、答えが読めない名前（case-07 など）にする
 """
 import json
 import os
@@ -24,6 +24,8 @@ def git(repo, *args, env=None):
 
 
 def commit(repo, author, date, message):
+    # 写したファイルの大きさと時刻が前と同じだと git が変更を見落とすので、索引を読み直す
+    subprocess.run(["git", "-C", str(repo), "update-index", "-q", "--really-refresh"], capture_output=True)
     name, email = author.split(" <")
     env = dict(os.environ, GIT_AUTHOR_NAME=name, GIT_AUTHOR_EMAIL=email.rstrip(">"),
                GIT_COMMITTER_NAME=name, GIT_COMMITTER_EMAIL=email.rstrip(">"),
@@ -63,17 +65,23 @@ def main():
     if rest:
         sys.exit("history.json に入っていないファイルがあります: " + ", ".join(str(p.relative_to(base)) for p in rest))
     files = case / "files"
+    if (files / "base").exists():
+        shutil.copytree(files / "base", repo, dirs_exist_ok=True, copy_function=shutil.copy)
+        msg = (files / "base-message.txt").read_text().strip() if (files / "base-message.txt").exists() else "決まりを足す"
+        commit(repo, "Ken Sato <ken@example.jp>", "2026-11-25T11:20:00+09:00", msg)
     branch = (files / "branch.txt").read_text().strip() if (files / "branch.txt").exists() else "feature/change"
     git(repo, "checkout", "-q", "-b", branch)
     commits_file = files / "commits.json"
     commits = json.loads(commits_file.read_text()) if commits_file.exists() else [
         {"overlay": "overlay", "message": (files / "PR.md").read_text().splitlines()[0].lstrip("# ").strip()}]
     for i, c in enumerate(commits):
-        shutil.copytree(files / c["overlay"], repo, dirs_exist_ok=True)
+        shutil.copytree(files / c["overlay"], repo, dirs_exist_ok=True, copy_function=shutil.copy)
         for rel in c.get("delete", []):
             (repo / rel).unlink()
         commit(repo, c.get("author", "Yui Kondo <yui@example.jp>"), c.get("date", f"2026-11-27T1{i}:{17 + i * 9}:00+09:00"), c["message"])
     shutil.copy(files / "PR.md", dest / "PR.md")
+    if (files / "extra").exists():
+        shutil.copytree(files / "extra", dest, dirs_exist_ok=True)
     print(repo, branch)
 
 

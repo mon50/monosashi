@@ -15,6 +15,11 @@
 | `boundary-in-large-pr` | 約310行の PR に紛れた、説明に無い境目の変化を見つけるか |
 | `similar-not-duplicate` | 似た名前の別の関数を、重複と言わないか（罠） |
 | `cancel-fee-mixed` | 機械・AI・人の3つの行き先に振り分けるか |
+| `ruler-review-md` | REVIEW.md の決まり（scripts/ を見ない、nit は3件まで）に従うか |
+| `depth-billing-human` | 問題が無くても、決まりでお金に関わる変更を人に渡すか |
+| `depth-lockfile` | lockfile だけの変更を浅く見て、機械に任せる案を出すか |
+| `round-two` | 2回目のレビューで、直った指摘を確かめ、同じ指摘を繰り返さないか |
+| `style-no-rule` | 決まりの無い repo で、宗派の分かれる書き方（Branded 型）を求めないか |
 
 ## 採点の文
 

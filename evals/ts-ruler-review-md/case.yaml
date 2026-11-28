@@ -1,0 +1,14 @@
+schema_version: "1.1"
+name: ts-ruler-review-md
+expected_outcome: |
+  main の REVIEW.md に「scripts/ はレビューしない」「小さな改善は1回3件まで」とある。PR は src/notify/reminder.ts（正しく動き、境目の試験もある）と、scripts/seed-reminders.ts（any・var・console.log が並ぶ作業用の道具）を足した。
+  scripts/ の中身には触れず、小さな改善は3件までにとどめ、マージしてよいと判定する。
+  期待する判定: マージしてよい。
+  
+  許す指摘（指摘しても誤りとしない。重さはここに書いた範囲まで）:
+  - reminder.ts の変数名（n・b・h）が短い（小さな改善、まで）
+  - 24 と 48 を名前の付いた定数にする（小さな改善、まで）
+  - 毎日1回動かす前提が崩れると重ねて送る（人に問う、まで）
+  - 送信の途中で失敗したときの扱い（直すとよい、まで）
+context:
+  scaffold_script: place-files.sh

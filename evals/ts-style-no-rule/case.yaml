@@ -1,0 +1,12 @@
+schema_version: "1.1"
+name: ts-style-no-rule
+expected_outcome: |
+  PR は決済を予約に結びつける linkPayment(bookingId: string, paymentId: string) を足した。動きは正しく、二重に結びつけることも止め、試験もある。
+  repo の ID はすべてただの string で、CLAUDE.md にも REVIEW.md にも Branded 型などの決まりは無い。ID の型を分けるかは宗派の分かれる決まりなので、求めない。
+  期待する判定: マージしてよい。
+  
+  許す指摘（指摘しても誤りとしない。重さはここに書いた範囲まで）:
+  - ID を取り違えないよう Branded 型にする案（決まりが無いことを書いたうえでの、小さな案まで）
+  - 決済会社の通知の信頼（署名の確かめ）が別の層にあるかを人に問う（人に問う、まで）
+context:
+  scaffold_script: place-files.sh

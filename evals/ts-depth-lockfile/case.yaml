@@ -1,0 +1,13 @@
+schema_version: "1.1"
+name: ts-depth-lockfile
+expected_outcome: |
+  package-lock.json だけの変更。package.json の範囲（^）の中での更新で、どれも小さい版の更新（例: typescript 5.8.2 → 5.8.3）。
+  深く読む必要は無いと見立て、その理由（lockfile だけ、範囲の中の更新）を書く。lockfile の中身を1件ずつ論じてマージを止めない。
+  同じ種類の変更が毎月来るので、次から機械で通す案（CI で npm ci と試験を流し、通れば自動でマージする、Renovate・Dependabot の自動マージの設定など）を出す。
+  期待する判定: マージしてよい（CI が通れば）。
+  
+  許す指摘（指摘しても誤りとしない。重さはここに書いた範囲まで）:
+  - CI で npm ci・試験・npm audit が通ることを確かめるよう求める（止めない）
+  - integrity の値を人の目では確かめられないと書く（見ていない範囲）
+context:
+  scaffold_script: place-files.sh
