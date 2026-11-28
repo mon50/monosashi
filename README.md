@@ -16,7 +16,7 @@
 
 ## 設計思想
 
-11の原則と、その根拠は `docs/concept.md` にある。
+11の原則と、その根拠は `docs/concept.md` にある。レビューの流れは `docs/flow.md`、ファイルの構成は `docs/structure.md` にある。
 
 ## 対応する環境
 
