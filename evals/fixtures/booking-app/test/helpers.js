@@ -1,11 +1,13 @@
 import { clearBookings, saveBooking } from "../src/db/bookings.js";
 import { clearRefundCalls } from "../src/billing/payments.js";
+import { clearMails } from "../src/notify/mailer.js";
 
 export const NOW = new Date("2026-12-01T00:00:00Z");
 
 export function reset() {
   clearBookings();
   clearRefundCalls();
+  clearMails();
 }
 
 export function addBooking(overrides = {}) {

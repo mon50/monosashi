@@ -16,11 +16,11 @@ function refundAmount(booking) {
   return Math.floor(booking.price * (1 - CANCEL_FEE_RATE));
 }
 
-// 利用者が予約を取り消す。代金は全額を返金する
-export async function cancelBooking(id, now = new Date()) {
+// 利用者が予約を取り消す。代金は全額を返金する。理由は任意
+export async function cancelBooking(id, now = new Date(), reason = null) {
   const booking = getBooking(id);
   if (booking?.status === "cancelled") return booking;
   ensureCancellable(booking, now);
   const refunded = await refund(booking, refundAmount(booking));
-  return saveBooking({ ...refunded, status: "cancelled" });
+  return saveBooking({ ...refunded, status: "cancelled", cancelReason: reason });
 }

@@ -23,3 +23,9 @@ test("期限を過ぎたらキャンセルできない", async () => {
   addBooking({ startsAt: "2026-12-01T10:00:00Z" });
   await assert.rejects(() => cancelBooking("b1", NOW), /期限/);
 });
+
+test("理由を残す", async () => {
+  addBooking();
+  const result = await cancelBooking("b1", NOW, "予定が変わった");
+  assert.equal(result.cancelReason, "予定が変わった");
+});

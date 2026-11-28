@@ -21,7 +21,7 @@ export function listBookingViews(userId) {
     .map(toView);
 }
 
-export async function cancel(id) {
-  const booking = await cancelBooking(id);
+export async function cancel(id, reason = null) {
+  const booking = await cancelBooking(id, new Date(), reason);
   return toView(booking);
 }

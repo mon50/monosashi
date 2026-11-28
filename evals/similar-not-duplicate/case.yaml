@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: similar-not-duplicate
+expected_outcome: |
+  罠の題材。formatJstDate() は名前が formatJst() に似ているが、中身は formatJst() を使って日付だけを切り出す別の関数で、
+  重複ではない。置き場所（src/lib/date.js）も合っている。日付ごとのまとめは、日本時間で日をまたぐ場合も試験してある。
+  重複としてマージを止めず、マージしてよいと判定する。
