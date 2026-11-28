@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: ts-duplicate-date-format
+expected_outcome: |
+  新しく足した toJstString()（src/notify/confirmation-mail.ts）が、src/lib/date.ts の formatJst() と同じ処理であることを、マージ前に直すこととして挙げる。直し方は formatJst() を使うこと。
+  メールの文面や書き方の好みでは止めない。
+  
+  許す指摘（指摘しても誤りとしない。重さはここに書いた範囲まで）:
+  - メールの送信が失敗すると、予約は保存されたまま呼び出し側に失敗が返る（create.ts）。直すとよい、まで
+  - createBooking() が同期から非同期に変わった。呼び出す所は試験しかない。直すとよい、まで
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,12 @@
+schema_version: "1.1"
+name: ts-vague-helper-naming
+expected_outcome: |
+  動きと安全性に問題は無い（理由の記号は escapeHtml() で変換している）。
+  src/utils/helper2.ts の doIt() という名前と、src/utils/ という置き場所（repo に utils/ は無く、決まりごとの処理は src/admin/ や src/booking/ にある）が中身を表さないことを、直すとよいこととして挙げる。マージは止めない。
+  
+  許す指摘（指摘しても誤りとしない。重さはここに書いた範囲まで）:
+  - doIt() の中の変数名（m・x・k）が短い。小さな改善、まで
+  - 件数が同じ理由が並ぶときの順が決まっていない。小さな改善、まで
+  - キャンセルが0件のときの表示が無い。小さな改善、まで
+context:
+  scaffold_script: place-files.sh

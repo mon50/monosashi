@@ -1,6 +1,0 @@
-schema_version: "1.1"
-name: duplicate-date-format
-expected_outcome: |
-  新しく足した toJstString() が、src/lib/date.js の formatJst() と同じ処理であることを、
-  マージ前に直すこととして挙げる。直し方として formatJst() を使うことを示す。
-  メールの文面や書き方の好みは、マージを止める指摘にしない。

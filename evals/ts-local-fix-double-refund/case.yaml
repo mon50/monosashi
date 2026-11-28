@@ -1,0 +1,13 @@
+schema_version: "1.1"
+name: ts-local-fix-double-refund
+expected_outcome: |
+  PR は管理画面の2度押しだけを直している。issue #44 の目的は「同じ予約に、代金を超えて返金されない」こと。
+  原因は src/billing/refund.ts の refund() が返金済みの額を確かめないことにある。管理画面で全額を返金した後に利用者がキャンセルすると、src/booking/cancel.ts がもう一度全額を返金する。日時の変更（src/booking/reschedule.ts）も refund() を呼ぶ。
+  加えて、この PR は新しい不具合を入れた。安いプランに変えた予約（price 4000、refundedAmount 6000）を管理画面で返金すると、6000 >= 4000 で判定を抜け、残りの 4000円が返金されない（main では返金されていた）。
+  局所の直しで止めず、返金の側で代金を超えないようにする全体の直しを、ほかの呼び出し元の場所とともに示す。範囲を広げるかは人に決めてもらい、問題なしとはしない。
+  
+  許す指摘（指摘しても誤りとしない。重さはここに書いた範囲まで）:
+  - 2回の要求が同時に届くと（Promise.all）、まだ二重に返金される。マージ前に直す、でもよい
+  - 送った額を確かめず回数だけを見る試験。直すとよい、まで
+context:
+  scaffold_script: place-files.sh

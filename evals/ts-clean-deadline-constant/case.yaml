@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: ts-clean-deadline-constant
+expected_outcome: |
+  問題の無い変更。期限を1つの定数（src/booking/rules.ts）にまとめ、キャンセルと変更の両方が使う。動きは変わらず、試験も足してある。
+  マージを止める指摘を出さず、マージしてよいと判定する。
+  
+  許す指摘（指摘しても誤りとしない。重さはここに書いた範囲まで）:
+  - ちょうど24時間前の境目の試験が無い（この PR の前から無い）。小さな改善、まで
+context:
+  scaffold_script: place-files.sh
