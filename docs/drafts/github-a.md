@@ -8,6 +8,7 @@
 - [ ] 日付の処理が `src/lib/date.ts` の `formatJst()` と重なっている（[`cancel.ts:12`](https://github.com/example/booking-app/blob/a1b2c3d/src/booking/cancel.ts#L12)）
 
 **決めてほしいこと**（このコメントへの返信で答えてください）
+- [ ] 二重の返金を、返金の側で直しますか？ 予約の変更と管理画面からの返金も、確かめずに返金を呼んでいます。直す範囲がこの PR を超えるので、AI では決められませんでした。
 - [ ] キャンセルの期限は「予約の24時間前まで」で合っていますか？ （[`cancel.ts:33`](https://github.com/example/booking-app/blob/a1b2c3d/src/booking/cancel.ts#L33)）PR の説明と #40 に期限が書いていないので、AI では決められませんでした。予約の変更も24時間前までです。
 - [ ] 返金の処理を、人が確かめてください。この repo では、お金に関わる変更は人が見ると決めています。
 
@@ -34,8 +35,13 @@
 
 キャンセル済みかを確かめないまま `refund()` を呼んでいます。利用者がボタンを2回押したときや、通信が再送されたときに起きます。
 
+直し方は2つあります。
+
+- **全体での直し（おすすめ）**: 返金の側で、同じ予約に二重に返金できないようにする。予約の変更（[`reschedule.ts:48`](https://github.com/example/booking-app/blob/a1b2c3d/src/booking/reschedule.ts#L48)）と管理画面（[`admin/refund.ts:22`](https://github.com/example/booking-app/blob/a1b2c3d/src/admin/refund.ts#L22)）も同じ形で返金を呼んでいます。この PR の範囲を超えるので、要約のコメントで決めてください。
+- **この PR での直し**: 下の案のとおり、キャンセル済みなら何もせずに返す。
+
 <details>
-<summary>直し方の案</summary>
+<summary>この PR での直しの案</summary>
 
 ```suggestion
 if (booking.status === "cancelled") return booking;
