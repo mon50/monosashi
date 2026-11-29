@@ -22,8 +22,10 @@ repo の設定と利用者の設定が食い違うときは repo を取る。チ
 | `human_paths` | `[]` | 触れたら、問題が見つからなくても人へ渡すパス（glob）。お金、認証、CI の workflow など |
 | `comment_mechanical` | `false` | 機械で止められる問題を、ルール案に加えてコメントでも出すか |
 | `forms` | `["human"]` | 返す形。`human`・`agent`・`github` から複数 |
-| `depth` | 下の表 | 見立ての下限・上限と、大きさの目安 |
+| `depth` | 下の表 | コースの下限・上限と、大きさの目安 |
 | `round_max` | `3` | 往復の上限 |
+| `reader` | `"auto"` | 人向けの形の読み手。`author`・`reviewer`・`outsider`。`auto` は、範囲の commit がすべて呼んだ人のものなら `author`、ほかは `reviewer` |
+| `list_max` | `3` | 人向けの形に出す、前からある問題・見ていない範囲・材料の件数。残りは件数だけ書く |
 
 `depth` の既定:
 

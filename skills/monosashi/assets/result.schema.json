@@ -2,62 +2,235 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "monosashi のレビューの結果",
   "type": "object",
-  "required": ["version", "change", "triage", "findings", "human_decisions", "rule_proposals", "not_reviewed"],
+  "required": [
+    "version",
+    "change",
+    "triage",
+    "findings",
+    "human_decisions",
+    "rule_proposals",
+    "not_reviewed"
+  ],
   "properties": {
-    "version": { "const": "1" },
+    "version": {
+      "const": "1"
+    },
     "change": {
       "type": "object",
-      "required": ["base", "head", "purpose"],
+      "required": [
+        "base",
+        "head",
+        "purpose"
+      ],
       "properties": {
-        "base": { "type": "string" },
-        "head": { "type": "string" },
-        "title": { "type": "string" },
-        "purpose": { "type": "string", "description": "この変更の目的を1文で。読み取れなければ「読み取れなかった」" },
-        "upper_purpose": { "type": "string" },
-        "spec_sources": { "type": "array", "items": { "type": "string" } },
-        "repo_url": { "type": "string", "description": "GitHub の repo の URL。あれば行のリンクを commit に固定して作る" }
+        "base": {
+          "type": "string"
+        },
+        "head": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string",
+          "description": "この変更の目的を1文で（120字以内）。読み取れなければ「読み取れなかった」"
+        },
+        "upper_purpose": {
+          "type": "string"
+        },
+        "spec_sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "repo_url": {
+          "type": "string",
+          "description": "GitHub の repo の URL。あれば行のリンクを commit に固定して作る"
+        },
+        "summary": {
+          "type": "string",
+          "description": "この変更がすることを1〜2文で（160字以内）。別のレビュー者と前提を知らない人に見せる"
+        }
       }
     },
-    "round": { "type": "integer", "minimum": 1 },
-    "ruler": { "type": "object" },
+    "round": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "ruler": {
+      "type": "object"
+    },
     "triage": {
       "type": "object",
-      "required": ["depth", "reason"],
+      "required": [
+        "depth",
+        "reason"
+      ],
       "properties": {
-        "depth": { "enum": ["skip", "light", "standard", "deep"] },
-        "reason": { "type": "string" },
-        "mechanize_proposal": { "type": ["string", "null"] }
+        "depth": {
+          "enum": [
+            "skip",
+            "light",
+            "standard",
+            "deep"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "description": "コースを選んだ理由（80字以内）"
+        },
+        "mechanize_proposal": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "raise": {
+          "type": "object",
+          "required": [
+            "because",
+            "file"
+          ],
+          "description": "スクリプトの案よりコースを上げたときだけ",
+          "properties": {
+            "because": {
+              "type": "string"
+            },
+            "file": {
+              "type": "string",
+              "description": "file:line"
+            }
+          }
+        },
+        "focus": {
+          "type": "array",
+          "description": "コースは上げずに、よく見るファイル",
+          "items": {
+            "type": "object",
+            "required": [
+              "file",
+              "because"
+            ],
+            "properties": {
+              "file": {
+                "type": "string"
+              },
+              "because": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "lowered_by_call": {
+          "type": "boolean",
+          "description": "呼び出し時の指定で、スクリプトの案より下げたとき"
+        }
       }
     },
     "findings": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["id", "question", "severity", "file", "line", "title", "symptom", "cause", "condition", "fix"],
+        "required": [
+          "id",
+          "question",
+          "severity",
+          "file",
+          "line",
+          "title",
+          "symptom",
+          "cause",
+          "condition",
+          "fix"
+        ],
         "properties": {
-          "id": { "type": "string", "pattern": "^F[0-9]+$" },
-          "question": { "enum": ["breaks", "maintainable"] },
-          "kind": { "type": "string", "description": "spec_mismatch・behavior・security・duplicate・dependency_direction・consistency・readability・operability など" },
-          "severity": { "enum": ["must_fix", "should_fix", "nit"] },
-          "file": { "type": "string" },
-          "line": { "type": "integer", "minimum": 1 },
-          "title": { "type": "string", "description": "15字前後の一言" },
-          "symptom": { "type": "string" },
-          "cause": { "type": "string" },
-          "condition": { "type": "string", "description": "起きる条件。育てられるかでは、放っておくと何に困るか" },
+          "id": {
+            "type": "string",
+            "pattern": "^F[0-9]+$"
+          },
+          "question": {
+            "enum": [
+              "breaks",
+              "maintainable"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "description": "spec_mismatch・behavior・security・duplicate・dependency_direction・consistency・readability・operability など"
+          },
+          "severity": {
+            "enum": [
+              "must_fix",
+              "should_fix",
+              "nit"
+            ]
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "title": {
+            "type": "string",
+            "description": "15字前後の一言"
+          },
+          "symptom": {
+            "type": "string",
+            "description": "目に見えて起きること（200字以内）"
+          },
+          "cause": {
+            "type": "string"
+          },
+          "condition": {
+            "type": "string",
+            "description": "起きる条件。育てられるかでは、放っておくと何に困るか"
+          },
           "fix": {
             "type": "object",
-            "required": ["local"],
+            "required": [
+              "local"
+            ],
             "properties": {
-              "local": { "type": "string" },
-              "systemic": { "type": "string" },
-              "systemic_evidence": { "type": "array", "items": { "type": "string" }, "description": "同じ原因を持つほかの場所の file:line" },
-              "recommended": { "enum": ["local", "systemic"] }
+              "local": {
+                "type": "string"
+              },
+              "systemic": {
+                "type": "string"
+              },
+              "systemic_evidence": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "同じ原因を持つほかの場所の file:line"
+              },
+              "recommended": {
+                "enum": [
+                  "local",
+                  "systemic"
+                ]
+              }
             }
           },
-          "verified_by": { "type": "string", "description": "確かめ方（動かした結果、読んだ箇所）" },
-          "rule_source": { "type": "string", "description": "宗派の分かれる決まりを当てたときの出どころ" },
-          "previous_id": { "type": "string" }
+          "verified_by": {
+            "type": "string",
+            "description": "確かめ方を1行で（100字以内）。読んで確かめた／動かして確かめた、と何を"
+          },
+          "rule_source": {
+            "type": "string",
+            "description": "宗派の分かれる決まりを当てたときの出どころ"
+          },
+          "previous_id": {
+            "type": "string"
+          },
+          "impact": {
+            "type": "string",
+            "description": "利用者やチームに何が起きるかを、コードの名前を使わずに1文で（120字以内）。must_fix では必ず書く"
+          }
         }
       }
     },
@@ -65,19 +238,73 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["id", "question", "answer_form", "reason_kind", "reason"],
+        "required": [
+          "id",
+          "question",
+          "answer_form",
+          "reason_kind",
+          "reason",
+          "blocking"
+        ],
         "properties": {
-          "id": { "type": "string", "pattern": "^H[0-9]+$" },
-          "question": { "type": "string", "description": "はい・いいえ、または選択肢で答えられる問い" },
-          "answer_form": { "enum": ["yes_no", "choice"] },
-          "choices": { "type": "array", "items": { "type": "string" } },
-          "reason_kind": { "enum": ["intent_unclear", "value_judgment", "scope_decision", "cannot_verify", "missing_material", "split_evidence", "human_required_path", "not_converging"] },
-          "reason": { "type": "string" },
-          "material": { "type": "array", "items": { "type": "string" } },
-          "ai_view": { "type": "string" },
-          "after": { "type": "string" },
-          "file": { "type": "string" },
-          "line": { "type": "integer", "minimum": 1 }
+          "id": {
+            "type": "string",
+            "pattern": "^H[0-9]+$"
+          },
+          "question": {
+            "type": "string",
+            "description": "はい・いいえ、または選択肢で答えられる問い"
+          },
+          "answer_form": {
+            "enum": [
+              "yes_no",
+              "choice"
+            ]
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reason_kind": {
+            "enum": [
+              "intent_unclear",
+              "value_judgment",
+              "scope_decision",
+              "cannot_verify",
+              "missing_material",
+              "split_evidence",
+              "human_required_path",
+              "not_converging"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "material": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ai_view": {
+            "type": "string"
+          },
+          "after": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "blocking": {
+            "type": "boolean",
+            "description": "true: 答えが出るまでマージを待つ。false: 添えるだけの問いで、判定を変えない"
+          }
         }
       }
     },
@@ -85,27 +312,88 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["id", "place", "content", "covers"],
+        "required": [
+          "id",
+          "place",
+          "content",
+          "covers"
+        ],
         "properties": {
-          "id": { "type": "string", "pattern": "^R[0-9]+$" },
-          "place": { "type": "string", "description": "eslint.config.js・test/・hook・CI・CLAUDE.md・REVIEW.md など" },
-          "content": { "type": "string", "description": "そのまま貼れる中身" },
-          "covers": { "type": "string" },
-          "false_positive_risk": { "type": "string" },
-          "file": { "type": "string" },
-          "line": { "type": "integer", "minimum": 1 }
+          "id": {
+            "type": "string",
+            "pattern": "^R[0-9]+$"
+          },
+          "place": {
+            "type": "string",
+            "description": "eslint.config.js・test/・hook・CI・CLAUDE.md・REVIEW.md など"
+          },
+          "content": {
+            "type": "string",
+            "description": "そのまま貼れる中身"
+          },
+          "covers": {
+            "type": "string"
+          },
+          "false_positive_risk": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1
+          }
         }
       }
     },
-    "pre_existing": { "type": "array", "items": { "type": "string" } },
+    "pre_existing": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "1件100字以内。場所と起きることだけ"
+      }
+    },
     "previous": {
       "type": "object",
       "properties": {
-        "resolved": { "type": "array", "items": { "type": "string" } },
-        "carried_over": { "type": "array", "items": { "type": "string" } }
+        "resolved": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "carried_over": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     },
-    "not_reviewed": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
-    "verdict": { "enum": ["block", "needs_human", "pass"], "description": "スクリプトが計算して書き込む。自分では書かない" }
+    "not_reviewed": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "1件60字以内。判定に響く物から順に"
+      },
+      "minItems": 1
+    },
+    "verdict": {
+      "enum": [
+        "block",
+        "needs_human",
+        "pass"
+      ],
+      "description": "スクリプトが計算して書き込む。自分では書かない"
+    },
+    "reader": {
+      "enum": [
+        "author",
+        "reviewer",
+        "outsider"
+      ],
+      "description": "triage の reader をそのまま書く。呼び出しで指定があればそれ"
+    }
   }
 }

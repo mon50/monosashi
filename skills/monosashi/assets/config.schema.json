@@ -4,24 +4,96 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "block_on": { "type": "array", "items": { "enum": ["must_fix", "should_fix", "nit"] } },
-    "nit_max": { "type": "integer", "minimum": 0 },
-    "skip_paths": { "type": "array", "items": { "type": "string" } },
-    "human_paths": { "type": "array", "items": { "type": "string" } },
-    "comment_mechanical": { "type": "boolean" },
-    "forms": { "type": "array", "items": { "enum": ["human", "agent", "github"] } },
+    "block_on": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "must_fix",
+          "should_fix",
+          "nit"
+        ]
+      }
+    },
+    "nit_max": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "skip_paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "human_paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "comment_mechanical": {
+      "type": "boolean"
+    },
+    "forms": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "human",
+          "agent",
+          "github"
+        ]
+      }
+    },
     "depth": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "min": { "enum": ["skip", "light", "standard", "deep"] },
-        "max": { "enum": ["skip", "light", "standard", "deep"] },
-        "light_max_lines": { "type": "integer" },
-        "light_max_files": { "type": "integer" },
-        "deep_min_lines": { "type": "integer" },
-        "deep_min_files": { "type": "integer" }
+        "min": {
+          "enum": [
+            "skip",
+            "light",
+            "standard",
+            "deep"
+          ]
+        },
+        "max": {
+          "enum": [
+            "skip",
+            "light",
+            "standard",
+            "deep"
+          ]
+        },
+        "light_max_lines": {
+          "type": "integer"
+        },
+        "light_max_files": {
+          "type": "integer"
+        },
+        "deep_min_lines": {
+          "type": "integer"
+        },
+        "deep_min_files": {
+          "type": "integer"
+        }
       }
     },
-    "round_max": { "type": "integer", "minimum": 1 }
+    "round_max": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "reader": {
+      "enum": [
+        "auto",
+        "author",
+        "reviewer",
+        "outsider"
+      ],
+      "description": "人向けの形の読み手。auto は、commit がすべて呼んだ人のものなら author、ほかは reviewer"
+    },
+    "list_max": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "人向けの形で、前からある問題・見ていない範囲・材料を何件まで見せるか"
+    }
   }
 }

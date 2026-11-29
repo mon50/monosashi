@@ -22,7 +22,8 @@ def result(**kw):
 
 def finding(sev="must_fix", file="src/a.ts", line=3, **kw):
     f = {"id": "F1", "question": "breaks", "severity": sev, "file": file, "line": line, "title": "返金が2回",
-         "symptom": "返金が2回行われる", "cause": "確かめていない", "condition": "2度押し", "fix": {"local": "確かめる"}}
+         "symptom": "返金が2回行われる", "cause": "確かめていない", "condition": "2度押し", "fix": {"local": "確かめる"},
+         "impact": "利用者に2回返金される"}
     f.update(kw)
     return f
 
@@ -51,8 +52,12 @@ class Verdict(unittest.TestCase):
         self.assertEqual(m.verdict_of(result(findings=[finding()]), DEFAULT), "block")
 
     def test_needs_human(self):
-        h = {"id": "H1", "question": "20%でよいか", "answer_form": "yes_no", "reason_kind": "value_judgment", "reason": "未決"}
+        h = {"id": "H1", "question": "20%でよいか", "answer_form": "yes_no", "reason_kind": "value_judgment", "reason": "未決", "blocking": True}
         self.assertEqual(m.verdict_of(result(findings=[finding("should_fix")], human_decisions=[h]), DEFAULT), "needs_human")
+
+    def test_advisory_question_keeps_pass(self):
+        h = {"id": "H1", "question": "全体の直しを別の PR にするか", "answer_form": "yes_no", "reason_kind": "scope_decision", "reason": "範囲の外", "blocking": False}
+        self.assertEqual(m.verdict_of(result(human_decisions=[h]), DEFAULT), "pass")
 
     def test_pass_with_should_fix(self):
         self.assertEqual(m.verdict_of(result(findings=[finding("should_fix")]), DEFAULT), "pass")
@@ -87,6 +92,50 @@ class Check(unittest.TestCase):
         self.assertTrue(warns)
 
 
+    def test_blocking_required(self):
+        h = {"id": "H1", "question": "q", "answer_form": "yes_no", "reason_kind": "value_judgment", "reason": "r"}
+        errs, _ = m.check(result(human_decisions=[h]), DEFAULT)
+        self.assertTrue(any("blocking" in e for e in errs))
+
+    def test_human_path_must_block(self):
+        h = {"id": "H1", "question": "q", "answer_form": "yes_no", "reason_kind": "human_required_path", "reason": "r", "blocking": False}
+        errs, _ = m.check(result(human_decisions=[h]), DEFAULT)
+        self.assertTrue(any("true" in e for e in errs))
+
+    def test_must_needs_impact(self):
+        f = finding(); del f["impact"]
+        errs, _ = m.check(result(findings=[f]), DEFAULT)
+        self.assertTrue(any("impact" in e for e in errs))
+
+    def test_commit_hash_is_error(self):
+        errs, _ = m.check(result(findings=[finding(cause="commit 313d614 が中身を変えた")]), DEFAULT)
+        self.assertTrue(any("ハッシュ" in e for e in errs))
+        self.assertEqual(m.check(result(findings=[finding(cause="色 #a1b2c3d を使う")]), DEFAULT)[0], [])
+
+    def test_long_text_is_error(self):
+        errs, _ = m.check(result(findings=[finding(verified_by="あ" * 101)]), DEFAULT)
+        self.assertTrue(any("verified_by" in e for e in errs))
+
+    def test_raise_needs_reason(self):
+        tri = {"suggested_depth": "light"}
+        errs, _ = m.check(result(triage={"depth": "deep", "reason": "お金"}), DEFAULT, tri)
+        self.assertTrue(any("raise" in e for e in errs))
+        ok = result(triage={"depth": "deep", "reason": "お金", "raise": {"because": "返金額の式を変える", "file": "src/a.ts:3"}})
+        self.assertEqual(m.check(ok, DEFAULT, tri)[0], [])
+
+    def test_cannot_lower_without_call(self):
+        errs, _ = m.check(result(triage={"depth": "light", "reason": "小さい"}), DEFAULT, {"suggested_depth": "deep"})
+        self.assertTrue(any("下げられる" in e for e in errs))
+
+
+class Reader(unittest.TestCase):
+    def test_guess(self):
+        self.assertEqual(m.guess_reader("auto", {"me@x"}, "me@x")[0], "author")
+        self.assertEqual(m.guess_reader("auto", {"me@x", "you@x"}, "me@x")[0], "reviewer")
+        self.assertEqual(m.guess_reader("auto", {"you@x"}, "")[0], "reviewer")
+        self.assertEqual(m.guess_reader("outsider", {"me@x"}, "me@x")[0], "outsider")
+
+
 class Triage(unittest.TestCase):
     def test_classify(self):
         self.assertEqual([m.classify(p) for p in ["package-lock.json", "test/a.test.ts", "docs/x.md", ".github/workflows/ci.yml", "src/a.ts"]],
@@ -116,11 +165,41 @@ class Render(unittest.TestCase):
         r["change"]["repo_url"] = "https://github.com/example/app"
         out = m.render_human(r)
         self.assertTrue(out.startswith("**まず、「返金が2回」を直してください。**"))
+        self.assertEqual(out.split("\n")[1], "この変更の目的は「予約の確認メールを送る」と読みました。")
         self.assertIn("https://github.com/example/app/blob/abc1234/src/a.ts#L3", out)
         self.assertNotIn("must_fix", out)
 
+    def test_reader_changes_first_lines(self):
+        r = result(findings=[finding()], verdict="block")
+        r["change"]["summary"] = "予約の後にメールを送る処理を足す"
+        rev = m.render_human(r, "reviewer").split("\n")
+        self.assertIn("作者に", rev[0])
+        self.assertIn("この変更がすること", rev[1])
+        self.assertIn("なぜ困るか", m.render_human(r, "reviewer"))
+        out = m.render_human(r, "outsider")
+        self.assertIn("利用者に2回返金される", out.split("\n")[0])
+        self.assertNotIn("原因:", out)
+
+    def test_light_caps_minor_items(self):
+        mins = [finding("should_fix", id=f"F{i}", title=f"t{i}") for i in range(4)]
+        r = result(findings=mins, verdict="pass", triage={"depth": "light", "reason": "小さい"})
+        out = m.render_human(r)
+        self.assertIn("t1", out); self.assertNotIn("t2", out)
+        self.assertIn("ほかに小さな点と案が 2 件", out)
+
+    def test_pre_existing_capped(self):
+        r = result(verdict="pass", pre_existing=[f"問題{i}" for i in range(5)])
+        out = m.render_human(r)
+        self.assertIn("前からある問題 5 件", out); self.assertIn("問題2", out); self.assertNotIn("問題3", out)
+
+    def test_advisory_question_in_pass(self):
+        h = {"id": "H1", "question": "別の PR にしますか", "answer_form": "yes_no", "reason_kind": "scope_decision", "reason": "r", "blocking": False}
+        out = m.render_human(result(human_decisions=[h], verdict="pass"))
+        self.assertTrue(out.startswith("**マージしてよいです。** 答えてほしい問いが 1 件"))
+        self.assertIn("💬", out)
+
     def test_agent_waits_for_human(self):
-        h = {"id": "H1", "question": "20%でよいか", "answer_form": "yes_no", "reason_kind": "value_judgment", "reason": "未決"}
+        h = {"id": "H1", "question": "20%でよいか", "answer_form": "yes_no", "reason_kind": "value_judgment", "reason": "未決", "blocking": True}
         a = m.render_agent(result(human_decisions=[h], findings=[finding("nit")], verdict="needs_human"))
         self.assertEqual(a["wait_for_human"][0]["agent_action"], "wait_for_human")
         self.assertEqual(a["fixes"], [])
