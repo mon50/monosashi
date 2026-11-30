@@ -9,7 +9,8 @@
     "findings",
     "human_decisions",
     "rule_proposals",
-    "not_reviewed"
+    "not_reviewed",
+    "coverage"
   ],
   "properties": {
     "version": {
@@ -394,6 +395,61 @@
         "outsider"
       ],
       "description": "triage の reader をそのまま書く。呼び出しで指定があればそれ"
+    },
+    "coverage": {
+      "type": "array",
+      "minItems": 1,
+      "description": "変えたファイルごとに、何で確かめたかと結果。triage の per_file（見ないパス以外）をすべて含める",
+      "items": {
+        "type": "object",
+        "required": [
+          "file",
+          "checked",
+          "result"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "checked": {
+            "type": "string",
+            "description": "80字以内。全部読んだ、呼び出し元を追った、試験を動かした、差分だけ読んだ、など"
+          },
+          "result": {
+            "enum": [
+              "issue",
+              "ok",
+              "partial",
+              "skipped"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "description": "100字以内。issue 以外では必ず書く。ok なら、何を確かめたから問題ないか"
+          }
+        }
+      }
+    },
+    "checked_aspects": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "確かめた観点（1件40字以内）"
+    },
+    "unchecked_aspects": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "確かめていない観点と、その理由（1件40字以内）"
+    },
+    "pass_reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "マージしてよい判定のとき必ず。何を確かめて、なぜ問題ないか（1件150字以内）"
     }
   }
 }

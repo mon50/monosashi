@@ -27,7 +27,9 @@ READERS = ["author", "reviewer", "outsider"]
 # 人が読む欄の字数の上限。長い説明は読まれないため（2026-11-29 本人の指摘）
 LIMITS = {"title": 30, "symptom": 200, "cause": 200, "condition": 160, "impact": 120, "fix.local": 300,
           "fix.systemic": 300, "verified_by": 100, "question": 100, "reason": 160, "covers": 80,
-          "change.purpose": 120, "change.summary": 160, "pre_existing": 100, "not_reviewed": 60, "triage.reason": 80}
+          "change.purpose": 120, "change.summary": 160, "pre_existing": 100, "not_reviewed": 60, "triage.reason": 80,
+          "coverage.checked": 80, "coverage.note": 100, "pass_reasons": 150, "aspect": 40}
+COVER = {"issue": "指摘あり", "ok": "問題なし", "partial": "一部だけ見た", "skipped": "見ていない"}
 HASH = re.compile(r"(?<![0-9A-Za-z#])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z])")
 SEV = {"must_fix": ("🔴", "マージ前に直す"), "should_fix": ("🟡", "直すとよい"), "nit": ("⚪", "小さな改善")}
 VERDICT_JA = {"block": "このままではマージできない", "needs_human": "人が決めるまで待つ", "pass": "マージしてよい"}
@@ -263,6 +265,7 @@ def check(result, ruler, triage=None):
     if triage and triage.get("human_paths_hit") and not any(h.get("reason_kind") == "human_required_path" for h in result["human_decisions"]):
         errs.append("人が見ると決めた場所に触れたのに、その理由で人に渡す項目がありません: " + ", ".join(triage["human_paths_hit"]))
     errs += check_course(result["triage"], triage)
+    errs += check_coverage(result, ruler, triage)
     if result.get("reader") not in (None, *READERS):
         errs.append("reader は author・reviewer・outsider のどれか")
     errs += check_text(result)
@@ -288,6 +291,31 @@ def check_course(t, triage):
     return errs
 
 
+def check_coverage(result, ruler, triage):
+    """変えたファイルをすべて、何で確かめたかと一緒に書かせる。問題なしには理由を書かせる。"""
+    errs = []
+    cov = result.get("coverage")
+    if not cov:
+        return ["coverage（確かめた範囲。変えたファイルごとに、確かめたことと結果）を書いてください"]
+    for i, c in enumerate(cov):
+        if not c.get("file") or not c.get("checked"):
+            errs.append(f"coverage[{i}] に file と checked（確かめたこと）を書いてください")
+        if c.get("result") not in COVER:
+            errs.append(f"coverage[{i}]: result は issue・ok・partial・skipped のどれか")
+        elif c["result"] != "issue" and not c.get("note"):
+            errs.append(f"coverage[{i}]（{c.get('file')}）: {COVER[c['result']]}なら、note にその理由を書いてください")
+    if triage and triage.get("per_file"):
+        listed = {c.get("file") for c in cov}
+        missing = [r["path"] for r in triage["per_file"] if not r.get("skip") and r["path"] not in listed]
+        if missing:
+            errs.append("確かめた範囲（coverage）に無い、変えたファイルがあります: " + ", ".join(missing[:10]) + ("…" if len(missing) > 10 else ""))
+    blocks = set(ruler.get("block_on", ["must_fix"]))
+    passing = not any(f.get("severity") in blocks for f in result.get("findings", [])) and not any(h.get("blocking") for h in result.get("human_decisions", []))
+    if passing and not result.get("pass_reasons"):
+        errs.append("マージしてよい判定になります。pass_reasons（マージしてよい理由。何を確かめて、なぜ問題ないか）を1つ以上書いてください")
+    return errs
+
+
 def text_fields(result):
     """人が読む欄を (名前, 文字列) で返す。"""
     c, t = result.get("change", {}), result.get("triage", {})
@@ -308,6 +336,13 @@ def text_fields(result):
         yield "pre_existing", x
     for x in result.get("not_reviewed", []):
         yield "not_reviewed", x
+    for c in result.get("coverage", []):
+        yield "coverage.checked", c.get("checked")
+        yield "coverage.note", c.get("note")
+    for x in result.get("pass_reasons", []):
+        yield "pass_reasons", x
+    for x in result.get("checked_aspects", []) + result.get("unchecked_aspects", []):
+        yield "aspect", x
 
 
 def check_text(result):
@@ -363,35 +398,29 @@ def clip(s):
     return s.rstrip("。．. ")
 
 
-def first_line(result, reader):
-    """1行目は、その読み手が今すること。"""
+def conclusion(result, reader):
+    """結論の見出しと、その下の1行。読み手が今することを先に書く。"""
     v = result["verdict"]
     musts = [f for f in result["findings"] if f["severity"] == "must_fix"]
     waits = [h for h in result["human_decisions"] if h.get("blocking")]
-    if v == "block" and musts:
-        t = musts[0]["title"]
-        if reader == "author":
-            return f"**まず、「{t}」を直してください。** このままではマージできません。"
-        if reader == "reviewer":
-            return f"**マージを止めて、作者に「{t}」を直してもらってください。** このままではマージできません。"
-        return f"**このままではマージできません。** {clip(musts[0].get('impact') or t)}ためです。"
-    if v == "block":
-        return "**このままではマージできません。** 止める線に当たる指摘があります。"
-    if v == "needs_human" and waits:
-        who = "まず、次の問いに答えてください" if reader == "author" else "マージの前に、次の問いを決めてください"
-        return f"**{who}: {waits[0]['question']}** 人が決めるまでマージを待ちます。"
-    s = "**マージしてよいです。**"
-    asks = len(result["human_decisions"])
-    rest = sum(f["severity"] != "must_fix" for f in result["findings"])
+    asks = [h for h in result["human_decisions"] if not h.get("blocking")]
+    head = {"block": "このままではマージできません", "needs_human": "人が決めるまでマージを待ちます", "pass": "マージしてよいです"}[v]
+    parts = []
+    if musts:
+        parts.append(f"直すことが{len(musts)}件")
+    if waits:
+        parts.append(f"決めてほしいことが{len(waits)}件")
     if asks:
-        s += f" 答えてほしい問いが {asks} 件あります（マージは止めません）。"
-    if rest:
-        s += f" 直すとよい点が {rest} 件あります。"
-    return s
+        parts.append(f"答えてほしいこと（マージは止めません）が{len(asks)}件")
+    line = ("、".join(parts) + "あります。") if parts else ""
+    if v == "block" and reader == "reviewer":
+        line = "作者に直してもらってください。" + line
+    if v == "block" and reader == "outsider" and musts:
+        line = f"{clip(musts[0].get('impact') or musts[0]['title'])}ためです。" + line
+    return f"## 結論: {head}", line
 
 
 def context_line(result, reader):
-    """2行目。本人には目的の読みだけ。ほかの人には、この変更がすることも書く。"""
     c = result["change"]
     purpose = f"この変更の目的は「{clip(c['purpose'])}」と読みました。"
     if reader != "author" and c.get("summary"):
@@ -406,32 +435,6 @@ def caps(result):
     return n, (2 if short else None), (1 if short else None)
 
 
-def finding_body(f, reader, result):
-    fx = f["fix"]
-    if reader == "outsider":
-        body = [f.get("impact") or f["symptom"], "", f"起きる条件: {f['condition']}"]
-        if f.get("verified_by"):
-            body.append(f"確かめ: {f['verified_by']}")
-        return body
-    body = []
-    if reader == "reviewer" and f.get("impact"):
-        body += [f"なぜ困るか: {f['impact']}", ""]
-    body += [f["symptom"], "", f"原因: {f['cause']}", f"起きる条件: {f['condition']}"]
-    if fx.get("systemic"):
-        rec = fx.get("recommended", "local")
-        ev = fx.get("systemic_evidence", [])
-        body += ["", f"- この変更の中での直し{'（おすすめ）' if rec == 'local' else ''}: {fx['local']}",
-                 f"- 全体での直し{'（おすすめ）' if rec == 'systemic' else ''}: {fx['systemic']}"
-                 + (f"（同じ原因の場所: {'、'.join(loc(result, *split_loc(e)) for e in ev)}）" if ev else "")]
-    else:
-        body += ["", f"直し方: {fx['local']}"]
-    if f.get("verified_by"):
-        body.append(f"確かめ: {f['verified_by']}")
-    if f.get("rule_source"):
-        body.append(f"決まりの出どころ: {f['rule_source']}")
-    return body
-
-
 def split_loc(s):
     if ":" in s and s.rsplit(":", 1)[1].isdigit():
         f, l = s.rsplit(":", 1)
@@ -439,29 +442,76 @@ def split_loc(s):
     return s, None
 
 
-def question_body(h, n):
-    form = "はい／いいえ" if h["answer_form"] == "yes_no" else "選ぶ: " + "／".join(h.get("choices", []))
-    body = [f"答え方: {form}" + ("。答えが出るまでマージを待ちます" if h.get("blocking") else "。マージは止めません"),
-            f"AI が決められなかった理由（{REASON_JA[h['reason_kind']]}）: {h['reason']}"]
-    if h.get("ai_view"):
-        body.append(f"AI の見立て: {h['ai_view']}")
-    if h.get("material"):
-        body.append("材料: " + "、".join(h["material"][:n]))
+def must_block(i, f, reader, result):
+    out = [f"**{i}. {f['title']}** — {loc(result, f['file'], f['line'])}", ""]
+    if reader == "outsider":
+        out += [f"- 何が起きるか: {f.get('impact') or f['symptom']}", f"- 起きる条件: {f['condition']}"]
+        if f.get("verified_by"):
+            out.append(f"- 確かめ方: {f['verified_by']}")
+        return out + [""]
+    if reader == "reviewer" and f.get("impact"):
+        out.append(f"- なぜ困るか: {f['impact']}")
+    out += [f"- 何が起きるか: {f['symptom']}", f"- 起きる条件: {f['condition']}", f"- なぜ: {f['cause']}"]
+    fx = f["fix"]
+    if fx.get("systemic"):
+        rec = fx.get("recommended", "local")
+        ev = fx.get("systemic_evidence", [])
+        out.append(f"- 直し方（この変更の中で{'。おすすめ' if rec == 'local' else ''}）: {fx['local']}")
+        out.append(f"- 直し方（全体で{'。おすすめ' if rec == 'systemic' else ''}）: {fx['systemic']}"
+                   + (f"（同じ原因の場所: {'、'.join(loc(result, *split_loc(e)) for e in ev)}）" if ev else ""))
+    else:
+        out.append(f"- 直し方: {fx['local']}")
+    if f.get("verified_by"):
+        out.append(f"- 確かめ方: {f['verified_by']}")
+    if f.get("rule_source"):
+        out.append(f"- 決まりの出どころ: {f['rule_source']}")
+    return out + [""]
+
+
+def question_block(i, h, n, result):
+    form = "はい／いいえ" if h["answer_form"] == "yes_no" else "選んでください: " + "／".join(h.get("choices", []))
+    where = f" — {loc(result, h['file'], h.get('line'))}" if h.get("file") else ""
+    out = [f"**{i}. {h['question']}**（{form}）{where}", ""]
     if h.get("after"):
-        body.append(f"答えた後: {h['after']}")
-    return body
+        out.append(f"- 答えた後: {h['after']}")
+    out.append(f"- AI が決められない理由: {h['reason']}")
+    if h.get("ai_view"):
+        out.append(f"- AI の見立て: {h['ai_view']}")
+    if h.get("material"):
+        out.append("- 材料: " + "、".join(h["material"][:n]))
+    return out + [""]
 
 
-def rule_body(r, max_lines=15):
-    content = r["content"].split("\n")
-    shown = "\n".join(content[:max_lines]) + (f"\n…（ほか {len(content) - max_lines} 行）" if len(content) > max_lines else "")
-    body = [f"置き場所: {r['place']}", "", "```", shown, "```"]
-    if r.get("false_positive_risk"):
-        body.append(f"誤って止める恐れ: {r['false_positive_risk']}")
-    return body
+def coverage_block(result, n):
+    cov = result.get("coverage") or []
+    out = ["### 確かめた範囲", ""]
+    if cov:
+        out += ["| ファイル | 確かめたこと | 結果 |", "|---|---|---|"]
+        for c in cov:
+            res = COVER.get(c.get("result"), c.get("result", ""))
+            note = f"（{clip(c['note'])}）" if c.get("note") else ""
+            out.append(f"| {loc(result, c['file'])} | {clip(c['checked'])} | {res}{note} |")
+        out.append("")
+    if result.get("checked_aspects"):
+        out.append("- 確かめた観点: " + "、".join(result["checked_aspects"]))
+    if result.get("unchecked_aspects"):
+        out.append("- 確かめていない観点: " + "、".join(result["unchecked_aspects"]))
+    nr = result["not_reviewed"]
+    out.append("- 見ていないこと: " + "、".join(clip(x) for x in nr[:n]) + (f"（ほか{len(nr) - n}件）" if len(nr) > n else ""))
+    t = result["triage"]
+    for f in (t.get("focus") or [])[:n]:
+        out.append(f"- 特によく見たファイル: `{f['file']}`（{clip(f['because'])}）")
+    return out + [""]
+
+
+HOW = {"skip": "lockfile や生成物だけの変更なので、中身は見ていません",
+       "light": "小さい変更なので、差分と、直接呼ぶ所まで見ました",
+       "standard": "差分に加え、呼び出し元と、同じことをする既存の実装、repo の決まりまで見ました",
+       "deep": "いちばん細かく見ました（呼び出し元まで追い、repo 全体を探しました）"}
 
 
 def render_human(result, reader=None):
+    """端末でも読めるよう、HTML を使わない。直すことと決めることを上に開いたまま置き、任意の物は下に置く。"""
     reader = reader or result.get("reader") or "author"
     n, minor_max, rule_max = caps(result)
     order = sorted(result["findings"], key=lambda f: list(SEV).index(f["severity"]))
@@ -470,56 +520,67 @@ def render_human(result, reader=None):
     waits = [h for h in result["human_decisions"] if h.get("blocking")]
     asks = [h for h in result["human_decisions"] if not h.get("blocking")]
     rules = result["rule_proposals"]
-    hidden = 0
-    if minor_max is not None and len(minors) > minor_max:
-        hidden += len(minors) - minor_max; minors = minors[:minor_max]
-    if rule_max is not None and len(rules) > rule_max:
-        hidden += len(rules) - rule_max; rules = rules[:rule_max]
-    items = ([("🔴", f) for f in musts] + [("❓", h) for h in waits] + [("💬", h) for h in asks]
-             + [(SEV[f["severity"]][0], f) for f in minors] + [("⚙️", r) for r in rules])
-    out = [first_line(result, reader), context_line(result, reader), ""]
-    if items:
-        out += ["| | 一言で | 場所 |", "|---|---|---|"]
-        for i, (m, x) in enumerate(items, 1):
-            title = x.get("title") or x.get("question") or x.get("covers")
-            where = loc(result, x["file"], x.get("line")) if x.get("file") else x.get("place", "—")
-            out.append(f"| {m} {i} | {title} | {where} |")
-        legend = {"🔴": "マージ前に直す", "❓": "決めてほしい（マージ前）", "💬": "答えてほしい（止めない）",
-                  "🟡": "直すとよい", "⚪": "小さな改善", "⚙️": "次から機械で"}
-        used = [m for m in legend if any(x[0] == m for x in items)]
-        out += ["", "　".join(f"{m} {legend[m]}" for m in used), ""]
-    for i, (m, x) in enumerate(items, 1):
-        if m in ("❓", "💬"):
-            title, body = x["question"], question_body(x, n)
-        elif m == "⚙️":
-            if reader == "outsider":
-                continue
-            title, body = x["covers"], rule_body(x)
-        else:
-            title, body = x["title"], finding_body(x, reader, result)
-        out += [f"<details><summary>{m} {i} {title}</summary>", ""] + body + ["</details>"]
-    if hidden:
-        out += ["", f"ほかに小さな点と案が {hidden} 件あります（短く見たので、ここには出していません）。"]
+    hidden_minor = max(0, len(minors) - minor_max) if minor_max is not None else 0
+    hidden_rule = max(0, len(rules) - rule_max) if rule_max is not None else 0
+    minors = minors[:minor_max] if minor_max is not None else minors
+    rules = rules[:rule_max] if rule_max is not None else rules
+    head, line = conclusion(result, reader)
+    out = [head, ""] + ([line] if line else []) + [context_line(result, reader), ""]
+    i = 0
+    if musts:
+        out += [f"### マージの前に直してください（{len(musts)}件）", ""]
+        for f in musts:
+            i += 1; out += must_block(i, f, reader, result)
+    if waits:
+        out += [f"### 決めてほしいこと（{len(waits)}件。答えが出るまでマージを待ちます）", ""]
+        for h in waits:
+            i += 1; out += question_block(i, h, n, result)
+    if result["verdict"] == "pass" and result.get("pass_reasons"):
+        out += ["### マージしてよい理由", ""] + [f"- {x}" for x in result["pass_reasons"]] + [""]
+    out += coverage_block(result, n)
+    if asks:
+        out += [f"### 答えてほしいこと（{len(asks)}件。マージは止めません）", ""]
+        for h in asks:
+            i += 1; out += question_block(i, h, n, result)
+    if minors:
+        out += [f"### 余裕があれば直すとよいこと（{len(minors) + hidden_minor}件）", ""]
+        for f in minors:
+            i += 1
+            out.append(f"- {i}. {f['title']} — {loc(result, f['file'], f['line'])}。{clip(f['fix']['local'])}")
+        if hidden_minor:
+            out.append(f"- ほか{hidden_minor}件（小さい変更なので、ここには出していません）")
+        out.append("")
+    if rules and reader != "outsider":
+        out += [f"### 次から自動のチェック（lint・テストなど）で止める案（{len(rules) + hidden_rule}件）", ""]
+        for r in rules:
+            i += 1
+            out.append(f"- {i}. {r['covers']}（置き場所: {r['place']}）")
+            body = r["content"].split("\n")
+            if len(body) <= 8:
+                out += ["", "  ```"] + ["  " + x for x in body] + ["  ```", ""]
+            if r.get("false_positive_risk"):
+                out.append(f"  - 誤って止める恐れ: {r['false_positive_risk']}")
+        if hidden_rule:
+            out.append(f"- ほか{hidden_rule}件")
+        out.append("")
     prev = result.get("previous") or {}
     if prev.get("resolved") or prev.get("carried_over"):
-        out += ["", f"前回の指摘: 直った {', '.join(prev.get('resolved', [])) or 'なし'}／残っている {', '.join(prev.get('carried_over', [])) or 'なし'}"]
-    out += ["", footer(result, n)]
+        out += ["### 前回の指摘", "", f"- 直った: {', '.join(prev.get('resolved', [])) or 'なし'}",
+                f"- 残っている: {', '.join(prev.get('carried_over', [])) or 'なし'}", ""]
     pre = result.get("pre_existing") or []
     if pre:
-        more = f"（ほか {len(pre) - n} 件）" if len(pre) > n else ""
-        out += [f"<details><summary>この変更の前からある問題 {len(pre)} 件（合否には入れていません）</summary>", ""]
-        out += [f"- {x}" for x in pre[:n]] + ([more] if more else []) + ["</details>"]
+        out += [f"### この変更の前からある問題（{len(pre)}件。今回の合否には入れていません）", ""]
+        out += [f"- {x}" for x in pre[:n]] + ([f"- ほか{len(pre) - n}件"] if len(pre) > n else []) + [""]
+    t = result["triage"]
+    out += ["---", f"見方: {HOW[t['depth']]}（{clip(t['reason'])}）。"]
     if result["change"].get("repo_url") and result["change"].get("head"):
-        out += ["", "リンクは、レビューした時点のコードの行を開きます。"]
+        out.append("リンクは、レビューした時点のコードの行を開きます。")
     return "\n".join(out) + "\n"
 
 
 def footer(result, n):
     t = result["triage"]
-    s = {"skip": "見送りました", "light": "短く見ました", "standard": "標準で見ました", "deep": "フルで見ました"}[t["depth"]] + f"（{clip(t['reason'])}）。"
-    focus = t.get("focus") or []
-    if focus:
-        s += "よく見たファイル: " + "、".join(f"`{f['file']}`（{clip(f['because'])}）" for f in focus[:n]) + "。"
+    s = f"見方: {HOW[t['depth']]}（{clip(t['reason'])}）。"
     nr = result["not_reviewed"]
     s += "見ていないのは、" + "、".join(clip(x) for x in nr[:n]) + (f"（ほか {len(nr) - n} 件）" if len(nr) > n else "") + "です。"
     return s
@@ -541,6 +602,8 @@ def render_agent(result):
                       for h in result["human_decisions"] if not h.get("blocking")],
         "rule_proposals": result["rule_proposals"],
         "pre_existing": result.get("pre_existing", []),
+        "coverage": result.get("coverage", []),
+        "pass_reasons": result.get("pass_reasons", []),
         "not_reviewed": result["not_reviewed"],
     }
 
@@ -558,6 +621,13 @@ def render_github(result):
     if waits:
         s += ["**マージ前に決めてほしいこと**（このコメントへの返信で答えてください）"]
         s += [f"- [ ] {h['question']}（{REASON_JA[h['reason_kind']]}: {h['reason']}）" for h in waits] + [""]
+    if result["verdict"] == "pass" and result.get("pass_reasons"):
+        s += ["**マージしてよい理由**"] + [f"- {x}" for x in result["pass_reasons"]] + [""]
+    cov = result.get("coverage") or []
+    if cov:
+        s += ["<details>", f"<summary>確かめた範囲（{len(cov)}ファイル）</summary>", "", "| ファイル | 確かめたこと | 結果 |", "|---|---|---|"]
+        s += [f"| {loc(result, c['file'])} | {clip(c['checked'])} | {COVER.get(c.get('result'), '')}" + (f"（{clip(c['note'])}）" if c.get("note") else "") + " |" for c in cov]
+        s += ["", "</details>", ""]
     if asks:
         s += ["**答えてほしいこと**（マージは止めません）"]
         s += [f"- {h['question']}（{REASON_JA[h['reason_kind']]}: {h['reason']}）" for h in asks] + [""]

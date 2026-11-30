@@ -15,7 +15,9 @@ DEFAULT = json.loads((ROOT / "skills/monosashi/assets/config.default.json").read
 def result(**kw):
     r = {"version": "1", "change": {"base": "main", "head": "abc1234", "purpose": "予約の確認メールを送る"},
          "triage": {"depth": "standard", "reason": "ふだんの大きさ"}, "findings": [], "human_decisions": [],
-         "rule_proposals": [], "not_reviewed": ["実機での動き"]}
+         "rule_proposals": [], "not_reviewed": ["実機での動き"],
+         "coverage": [{"file": "src/a.ts", "checked": "全部読んだ", "result": "ok", "note": "確かめ済み"}],
+         "pass_reasons": ["送る先と回数を確かめた"]}
     r.update(kw)
     return r
 
@@ -128,6 +130,26 @@ class Check(unittest.TestCase):
         self.assertTrue(any("下げられる" in e for e in errs))
 
 
+class Coverage(unittest.TestCase):
+    def test_missing_file_is_error(self):
+        tri = {"suggested_depth": "standard", "per_file": [{"path": "src/a.ts", "skip": False}, {"path": "src/b.ts", "skip": False}, {"path": "scripts/x.ts", "skip": True}]}
+        errs, _ = m.check(result(), DEFAULT, tri)
+        self.assertTrue(any("src/b.ts" in e and "scripts/x.ts" not in e for e in errs))
+
+    def test_ok_needs_reason(self):
+        errs, _ = m.check(result(coverage=[{"file": "src/a.ts", "checked": "読んだ", "result": "ok"}]), DEFAULT)
+        self.assertTrue(any("理由" in e for e in errs))
+
+    def test_pass_needs_reasons(self):
+        errs, _ = m.check(result(pass_reasons=[]), DEFAULT)
+        self.assertTrue(any("pass_reasons" in e for e in errs))
+        self.assertEqual(m.check(result(pass_reasons=[], findings=[finding()]), DEFAULT)[0], [])
+
+    def test_coverage_table_rendered(self):
+        out = m.render_human(result(verdict="pass"))
+        self.assertIn("| `src/a.ts` | 全部読んだ | 問題なし（確かめ済み） |", out)
+
+
 class Reader(unittest.TestCase):
     def test_guess(self):
         self.assertEqual(m.guess_reader("auto", {"me@x"}, "me@x")[0], "author")
@@ -164,8 +186,12 @@ class Render(unittest.TestCase):
         r = result(findings=[finding()], verdict="block")
         r["change"]["repo_url"] = "https://github.com/example/app"
         out = m.render_human(r)
-        self.assertTrue(out.startswith("**まず、「返金が2回」を直してください。**"))
-        self.assertEqual(out.split("\n")[1], "この変更の目的は「予約の確認メールを送る」と読みました。")
+        lines = out.split("\n")
+        self.assertEqual(lines[0], "## 結論: このままではマージできません")
+        self.assertEqual(lines[2], "直すことが1件あります。")
+        self.assertEqual(lines[3], "この変更の目的は「予約の確認メールを送る」と読みました。")
+        self.assertIn("### マージの前に直してください（1件）", out)
+        self.assertNotIn("<details>", out)
         self.assertIn("https://github.com/example/app/blob/abc1234/src/a.ts#L3", out)
         self.assertNotIn("must_fix", out)
 
@@ -173,30 +199,31 @@ class Render(unittest.TestCase):
         r = result(findings=[finding()], verdict="block")
         r["change"]["summary"] = "予約の後にメールを送る処理を足す"
         rev = m.render_human(r, "reviewer").split("\n")
-        self.assertIn("作者に", rev[0])
-        self.assertIn("この変更がすること", rev[1])
+        self.assertIn("作者に", rev[2])
+        self.assertIn("この変更がすること", rev[3])
         self.assertIn("なぜ困るか", m.render_human(r, "reviewer"))
         out = m.render_human(r, "outsider")
-        self.assertIn("利用者に2回返金される", out.split("\n")[0])
-        self.assertNotIn("原因:", out)
+        self.assertIn("利用者に2回返金される", out.split("\n")[2])
+        self.assertNotIn("- なぜ:", out)
 
     def test_light_caps_minor_items(self):
         mins = [finding("should_fix", id=f"F{i}", title=f"t{i}") for i in range(4)]
         r = result(findings=mins, verdict="pass", triage={"depth": "light", "reason": "小さい"})
         out = m.render_human(r)
         self.assertIn("t1", out); self.assertNotIn("t2", out)
-        self.assertIn("ほかに小さな点と案が 2 件", out)
+        self.assertIn("ほか2件", out)
 
     def test_pre_existing_capped(self):
         r = result(verdict="pass", pre_existing=[f"問題{i}" for i in range(5)])
         out = m.render_human(r)
-        self.assertIn("前からある問題 5 件", out); self.assertIn("問題2", out); self.assertNotIn("問題3", out)
+        self.assertIn("前からある問題（5件", out); self.assertIn("問題2", out); self.assertNotIn("問題3", out)
 
     def test_advisory_question_in_pass(self):
         h = {"id": "H1", "question": "別の PR にしますか", "answer_form": "yes_no", "reason_kind": "scope_decision", "reason": "r", "blocking": False}
         out = m.render_human(result(human_decisions=[h], verdict="pass"))
-        self.assertTrue(out.startswith("**マージしてよいです。** 答えてほしい問いが 1 件"))
-        self.assertIn("💬", out)
+        self.assertTrue(out.startswith("## 結論: マージしてよいです"))
+        self.assertIn("答えてほしいこと（1件。マージは止めません）", out)
+        self.assertIn("### マージしてよい理由", out)
 
     def test_agent_waits_for_human(self):
         h = {"id": "H1", "question": "20%でよいか", "answer_form": "yes_no", "reason_kind": "value_judgment", "reason": "未決", "blocking": True}
