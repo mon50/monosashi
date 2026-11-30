@@ -94,6 +94,14 @@
       "type": "integer",
       "minimum": 1,
       "description": "人向けの形で、前からある問題・見ていない範囲・材料を何件まで見せるか"
+    },
+    "released_ref": {
+      "type": "string",
+      "description": "本番に出ている物と比べる先（例: origin/production）"
+    },
+    "release_tag_pattern": {
+      "type": "string",
+      "description": "リリースの tag の形（例: v*）"
     }
   }
 }

@@ -3,7 +3,7 @@ name: monosashi
 description: コードの変更（PR、ブランチ、commit の範囲、作業ツリーの差分）をレビューする。壊れないか（仕様との一致・挙動・安全性）と、育てられるか（設計の整合・保守性）を見て、起こりうる問題ごとに、機械・AI・人のどれが止めるかを返す。目的から直し方の高さを選び、決められないことは理由と一緒に人へ渡し、次から機械で止めるルール案も出す。「レビューして」「PR を見て」「マージしてよいか見て」「この差分を確かめて」と頼まれたとき、Bot や AI がレビューを頼んだとき、2回目のレビューのときに使う。名前を出されなくても、コードの変更の良し悪しを判断する依頼なら使う。
 license: MIT
 metadata:
-  version: "0.3.0"
+  version: "0.4.0"
 ---
 
 # monosashi
@@ -40,12 +40,13 @@ PR の説明 → 紐づく issue（コメントも）→ 設計文書（`docs/`�
 
 コースは4つ。見送り（`skip`）・短く（`light`）・標準（`standard`）・フル（`deep`）。毎回フルにすると、費用とノイズが増え、読む人も疲れる。一方で、決まった数だけで決めると、よく見るべきファイルが素通りされる。そこで、スクリプトの案を下限にし、AI が差分を読んで足す。
 
-1. `python3 scripts/monosashi.py triage --repo <repo> --base <base> --ruler <ruler.json>` で、コースの案（`suggested_depth`）と読み手（`reader`）を得る
-2. 差分を1回通して読み、次の2つを探す。この段では差分の外は読まない
+1. `python3 scripts/monosashi.py triage --repo <repo> --base <base> --ruler <ruler.json>` で、コースの案（`suggested_depth`）と読み手（`reader`）を得る。試験を消した、lint を外した、閾値を下げた、などの守りを弱める兆候（`weakening_signals`）があれば、案は標準以上になる。兆候のあるファイルは、よく見るファイルに入れる
+2. 見送り以外は `python3 scripts/monosashi.py index --repo <repo> --base <base> --ruler <ruler.json>` で、変えた関数・型の呼び出し元、関係する試験、同じ名前のほかの定義を repo 全体から集める。あわせて、変えた物が本番に出ているか（`released`）を見る。名前で探した近似なので、取りこぼしがありうる
+3. 差分を1回通して読み、次の2つを探す。この段では差分の外は読まない
    - **フルの条件**: 差分が、金額の計算か送り先、認証か権限の確かめ、保存するデータの形、公開している API のどれかを直接変える。または、PR の説明とコードが食い違う。お金や認証に「近い」だけでは当たらない
    - **よく見るファイル**: フルの条件ほどではないが、素通りすると困るファイル（失敗を確かめていた試験を消した、エラーの扱いを変えた、など）
-3. 変更の多くがフルの条件に当たるなら、コースを上げ、`triage.raise` に理由と `file:line` を書く。1〜2つのファイルだけなら、コースは上げずに `triage.focus` に入れる
-4. スクリプトの案より下げない。下げるのは、呼んだ人が「ざっと見て」と言ったときだけ（`triage.lowered_by_call`）。「しっかり見て」と言われたらフルにする
+4. 変更の多くがフルの条件に当たるなら、コースを上げ、`triage.raise` に理由と `file:line` を書く。1〜2つのファイルだけなら、コースは上げずに `triage.focus` に入れる
+5. スクリプトの案より下げない。下げるのは、呼んだ人が「ざっと見て」と言ったときだけ（`triage.lowered_by_call`）。「しっかり見て」と言われたらフルにする
 
 コースの細部は `references/depth.md`。見送りなら 8 へ飛ぶ。
 
@@ -64,6 +65,8 @@ PR の説明 → 紐づく issue（コメントも）→ 設計文書（`docs/`�
 | フル | 標準に加え、repo 全体を探す。安全性を別に見る | 使う |
 
 - **よく見るファイル**は、コースに関係なく、フルの見方（呼び出し元を追う、既存の実装を探す、6 で確かめ直す）で見る
+- 標準とフルでは、索引の呼び出し元を上から読み、変えた振る舞いで壊れる呼び出し元がないかを見る。見た数を `callers_seen` に書く。索引の `other_defs` は重複の候補として中身を読み比べる
+- **後方互換**: 変えた物が本番に出ているか（索引の `released`）で決める。出ている物（本番、公開した package、古いアプリが残る API、保存済みのデータ）を、移す手立てなしに壊すなら `must_fix`。まだ出していない物（同じ未リリースの間に足した物）なら、後方互換は求めず、互換のための層も勧めない。分からない（`released` が null）ときは、壊す変更のときだけ「本番に出ていますか」を答えを待つ問い（`cannot_verify`）にする。指摘には `compat`（`released`・`unreleased`・`unknown`）を書く
 - フルでは、新しい文脈の subagent に、読み取りだけの tool で見させる。指示は `prompts/review-breaks.md`（壊れないか）と `prompts/review-maintainable.md`（育てられるか）。目的の1文、物差し、コース、範囲を渡す
 - 短くと標準では自分で見る。2つの指示を順に読み、書いたときの考えをいったん脇に置いて、差分と仕様を読み直してから見る
 - subagent が使えない環境では、フルでも自分で順に見る
@@ -107,11 +110,22 @@ PR の説明や issue が触れていない周りの振る舞いを聞く問い�
 - `checked_aspects` と `unchecked_aspects` に、確かめた観点と確かめていない観点（仕様との一致、境目の値、失敗したとき、同時に届いたとき、権限など）を短く書く
 - マージしてよい判定になるときは、`pass_reasons` に、マージしてよい理由を2〜3つ書く（何を確かめて、なぜ問題ないか）。「問題は見つからなかった」だけでは理由にならない
 
-`python3 scripts/monosashi.py validate <result.json> --ruler <ruler.json> --triage <triage.json>` が形を確かめ、物差しの止める線から判定（`block`・`needs_human`・`pass`）を計算して書き込む。同じ指摘から違う合否が出ないようにするため。
+- `must_fix` には `verified_by` を、答えを待つ問いには `material` を必ず書く。ルール案には `examples.hit`（止まる変更）と `examples.safe`（止まってはいけない変更）を書く
+- 指摘には `kind`（behavior・spec_mismatch・duplicate・naming など）を書く。利用者の学びと照らすのに使う
+
+`python3 scripts/monosashi.py validate <result.json> --ruler <ruler.json> --triage <triage.json> --index <index.json> --repo <repo>` が形を確かめ、物差しの止める線から判定（`block`・`needs_human`・`pass`）を計算して書き込む。同じ指摘から違う合否が出ないようにするため。validate は、指摘の `file:line` がレビューした版に本当にあるかも確かめる。利用者の学び（物差しの `learnings`）に当たる指摘は、出さないか軽くする。止める重さの指摘は消さず、外れが多い種類だと添える
 
 ### 8. 返す
 
 `python3 scripts/monosashi.py render <result.json> --form human`（既定）で人向けの形にして返す。読み手に合わせて、1行目と書く中身が変わる（`references/output.md`）。AI が直しを回すなら `--form agent`、PR に残すなら `--form github`。GitHub への投稿（`post`）は、利用者か物差しが投稿を選んだときだけ行う。
+
+### 9. 反応から学ぶ（頼まれたとき、または人が指摘を否定したとき）
+
+学びは利用者の設定（`~/.config/monosashi/learnings.json`）に置く。足すかは人が決める。AI は案を見せるだけで、人が「はい」と言うまで足さない。
+
+- 会話で人が「これは違う」「意図どおり」と指摘を否定したら、学びの案を1行で見せる（種類、場所、出さない／軽くする、理由）。人が認めたら `python3 scripts/monosashi.py learn add --kind <kind> --path <glob> --do suppress --why <理由> --source chat` で足す
+- GitHub に投稿した指摘への 👍👎 と返信は、`python3 scripts/monosashi.py learn github --repo <owner/name>` で集め、学びの案を作る。案を人に見せ、認められた物だけを `learn add` で足す
+- 止める重さの指摘（お金、権限、データ、仕様との食い違い）は、学びがあっても出す
 
 ## 出さない物
 
@@ -147,4 +161,5 @@ PR の説明や issue が触れていない周りの振る舞いを聞く問い�
 - [ ] 1つの指摘に1つの問題。この変更で生まれていない問題は `pre_existing` に回した
 - [ ] `must_fix` は、前より悪くなるか仕様に反する物だけ。待つ問い（`blocking`）は、3つの場合だけ
 - [ ] 変えたファイルをすべて「確かめた範囲」に書き、問題なしには理由を書いた。マージしてよいなら、その理由を書いた
+- [ ] 本番に出ている物を壊すかを見た。出ていない物に後方互換を求めていない
 - [ ] 判定はスクリプトが計算した。人向けの形の1行目は、読む人が今することになっている

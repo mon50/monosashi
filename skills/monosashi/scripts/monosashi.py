@@ -4,7 +4,9 @@
   ruler     物差しを重ねる（利用者 → repo の base ブランチ → 呼び出し時の指定）
   triage    見立ての材料を出す（大きさ、ファイルの種類、人が見る場所、回数）
   validate  結果の JSON の形を確かめ、物差しから判定を計算して書き込む
+  index     変えた関数・型の呼び出し元、試験、同じ名前の定義を repo 全体から集め、本番に出ているかを見る
   render    結果を human・agent・github の形に描き分ける
+  learn     人の反応から学びの案を作る（github）、人が決めた学びを足す（add）、一覧（list）
   post      github の形を PR に投稿する（--yes を付けたときだけ。付けなければ中身を表示する）
 
 どのコマンドも結果を標準出力に JSON か Markdown で出し、診断は標準エラーに出す。
@@ -29,6 +31,9 @@ LIMITS = {"title": 30, "symptom": 200, "cause": 200, "condition": 160, "impact":
           "fix.systemic": 300, "verified_by": 100, "question": 100, "reason": 160, "covers": 80,
           "change.purpose": 120, "change.summary": 160, "pre_existing": 100, "not_reviewed": 60, "triage.reason": 80,
           "coverage.checked": 80, "coverage.note": 100, "pass_reasons": 150, "aspect": 40}
+COMPAT = {"released": "本番に出ている物を変える。古い呼び出し元やデータが残る前提で直す",
+          "unreleased": "まだ本番に出していない物。後方互換のための層は要らない",
+          "unknown": "本番に出ているか分からない（tag も本番の branch も無い）"}
 COVER = {"issue": "指摘あり", "ok": "問題なし", "partial": "一部だけ見た", "skipped": "見ていない"}
 HASH = re.compile(r"(?<![0-9A-Za-z#])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z])")
 SEV = {"must_fix": ("🔴", "マージ前に直す"), "should_fix": ("🟡", "直すとよい"), "nit": ("⚪", "小さな改善")}
@@ -38,6 +43,7 @@ REASON_JA = {
     "cannot_verify": "確かめる手段がない", "missing_material": "材料が足りない", "split_evidence": "証拠が割れる",
     "human_required_path": "人が見ると決めた場所", "not_converging": "往復が収束しない",
 }
+LEARNINGS = os.path.expanduser("~/.config/monosashi/learnings.json")
 LOCKFILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock", "Cargo.lock", "Gemfile.lock", "composer.lock", "go.sum"}
 
 
@@ -76,6 +82,7 @@ def merge_ruler(default, user, repo, call):
                 ruler[k] = copy.deepcopy(v)
     locked_block = set((repo or {}).get("block_on", []))
     locked_human = set((repo or {}).get("human_paths", []))
+    known_skip = set(ruler.get("skip_paths", []))
     for k, v in (call or {}).items():
         if k == "block_on" and not locked_block.issubset(set(v)):
             ignored.append({"key": k, "value": v, "why": "repo が止めるとした重さを外す指定"})
@@ -83,6 +90,9 @@ def merge_ruler(default, user, repo, call):
         elif k == "human_paths" and not locked_human.issubset(set(v)):
             ignored.append({"key": k, "value": v, "why": "repo が人へ渡すとした場所を外す指定"})
             ruler[k] = sorted(set(v) | locked_human)
+        elif k == "skip_paths" and not set(v) <= known_skip:
+            ignored.append({"key": k, "value": v, "why": "見ないパスを、呼び出しで新しく足す指定（物差しにあるものから選ぶか、減らすだけにする）"})
+            ruler[k] = sorted(set(v) & known_skip)
         elif k == "depth":
             ruler["depth"].update(v)
         else:
@@ -110,6 +120,9 @@ def cmd_ruler(a):
     ruler["sources"] = {"user": str(user_path) if user else None, "repo": f"{a.base}:.monosashi/config.json" if repo else None,
                         "call": bool(call), "review_md": f"{a.base}:REVIEW.md" if review_md else None}
     ruler["review_md"] = review_md
+    lp = Path(a.learnings or LEARNINGS)
+    ruler["learnings"] = load_json(lp).get("learnings", []) if lp.exists() else []
+    ruler["sources"]["learnings"] = str(lp) if lp.exists() else None
     print(json.dumps(ruler, ensure_ascii=False, indent=2))
 
 
@@ -165,6 +178,42 @@ def suggest_depth(files, lines, kinds, human_hits, ruler):
     return DEPTHS[i], reasons
 
 
+WEAKEN = [
+    ("test_skip", re.compile(r"\.(skip|only)\(|\bxit\(|\bxdescribe\(|@pytest\.mark\.skip|@unittest\.skip|\bt\.Skip\(")),
+    ("lint_off", re.compile(r"eslint-disable|@ts-ignore|@ts-nocheck|@ts-expect-error|#\s*noqa|#\s*type:\s*ignore|nolint|rubocop:disable")),
+    ("ci_soft", re.compile(r"continue-on-error:\s*true|--no-verify|\|\|\s*true\b|allow_failure:\s*true")),
+]
+THRESHOLD = re.compile(r"(threshold|coverage|min|max)[^\n]{0,40}?(\d+(?:\.\d+)?)", re.I)
+
+
+def weakening_signals(repo, rng):
+    """AI が書いた変更に出やすい「守りを弱める」兆候を差分から拾う。試験の削除、lint を外す、CI を甘くする、閾値を下げる。"""
+    out, removed_tests, cur, ln = [], {}, None, 0
+    for line in git(repo, "diff", "-U0", rng).splitlines():
+        if line.startswith("+++ "):
+            cur = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@"):
+            m = re.search(r"\+(\d+)", line); ln = int(m.group(1)) if m else 0
+        elif cur and line.startswith("+") and not line.startswith("+++"):
+            for kind, rx in WEAKEN:
+                if rx.search(line):
+                    out.append({"kind": kind, "file": cur, "line": ln, "text": line[1:].strip()[:80]})
+            ln += 1
+    for row in git(repo, "diff", "--numstat", rng).splitlines():
+        add, dele, path = row.split("\t", 2)
+        if classify(path) == "test" and add != "-" and int(dele) > int(add) + 5:
+            out.append({"kind": "test_removed", "file": path, "line": 1, "text": f"試験の行が {int(dele) - int(add)} 行減った"})
+    old_new = {}
+    for line in git(repo, "diff", "-U0", rng, "--", "*.json", "*.yml", "*.yaml", "*.toml", "*.ini", "*.cfg", "*.js", "*.cjs", "*.mjs", "*.ts").splitlines():
+        m = THRESHOLD.search(line)
+        if m and line[:1] in "+-" and not line.startswith(("+++", "---")):
+            old_new.setdefault(m.group(1).lower(), {})["-" if line[0] == "-" else "+"] = float(m.group(2))
+    for key, v in old_new.items():
+        if "-" in v and "+" in v and key in ("threshold", "coverage", "min") and v["+"] < v["-"]:
+            out.append({"kind": "threshold_down", "file": "", "line": 1, "text": f"{key} が {v['-']:g} から {v['+']:g} に下がった"})
+    return out
+
+
 def my_email(repo):
     try:
         return git(repo, "config", "user.email").strip()
@@ -198,6 +247,9 @@ def cmd_triage(a):
     kinds = {r["kind"] for r in reviewed}
     human_hits = [r["path"] for r in reviewed if r["human"]]
     depth, reasons = suggest_depth(len(reviewed), lines, kinds, human_hits, ruler)
+    signals = weakening_signals(a.repo, rng)
+    if signals and DEPTHS.index(depth) < DEPTHS.index("standard") <= DEPTHS.index(ruler.get("depth", {}).get("max", "deep")):
+        depth = "standard"; reasons.append(f"守りを弱める兆候があるため、標準まで上げた（{len(signals)}件）")
     commits = git(a.repo, "log", "--format=%h %s", f"{a.base}..{a.head}").splitlines()
     authors = set(git(a.repo, "log", "--format=%ae", f"{a.base}..{a.head}").split())
     rnd = 1
@@ -208,8 +260,142 @@ def cmd_triage(a):
            "commits": commits, "human_paths_hit": human_hits, "skipped_by_ruler": [r["path"] for r in rows if r["skip"]],
            "round": rnd, "over_round_max": rnd > ruler.get("round_max", 3),
            "suggested_depth": depth, "reasons": reasons,
-           "reader": reader, "reader_reason": reader_why, "per_file": rows}
+           "reader": reader, "reader_reason": reader_why, "weakening_signals": signals, "per_file": rows}
     print(json.dumps(out, ensure_ascii=False, indent=2))
+
+
+# ---------------------------------------------------------------- index
+
+DEFS = [
+    re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s+([A-Za-z_$][\w$]*)"),
+    re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>"),
+    re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(?:class|interface|enum|type)\s+([A-Za-z_$][\w$]*)"),
+    re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)"),
+    re.compile(r"^\s*class\s+([A-Za-z_]\w*)"),
+    re.compile(r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)"),
+    re.compile(r"^\s*type\s+([A-Za-z_]\w*)\s+(?:struct|interface)"),
+    re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_]\w*)"),
+    re.compile(r"^\s*(?:public|private|protected|internal)?\s*(?:static\s+)?(?:suspend\s+)?fun\s+([A-Za-z_]\w*)"),
+]
+CODE_EXT = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs", ".kt", ".swift", ".java", ".rb", ".php", ".cs")
+REF_MAX = 40
+
+
+def changed_symbols(repo, rng):
+    """差分で足した・変えた・消した定義の名前を拾う。名前で探す近似で、型は解かない。"""
+    syms, cur, old, ln = {}, None, None, 0
+    for line in git(repo, "diff", "-U0", rng).splitlines():
+        if line.startswith("--- "):
+            old = line[6:] if line.startswith("--- a/") else None
+        elif line.startswith("+++ "):
+            cur = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@"):
+            m = re.search(r"\+(\d+)", line); ln = int(m.group(1)) if m else 0
+            ctx = line.split("@@", 2)[-1].strip()
+            if cur and cur.endswith(CODE_EXT) and ctx:
+                for rx in DEFS:
+                    mm = rx.match(ctx)
+                    if mm and len(mm.group(1)) > 2:
+                        e = syms.setdefault((mm.group(1), cur), {"name": mm.group(1), "file": cur, "line": None, "added": False, "removed": False, "body": False})
+                        e["body"] = True
+                        break
+        elif line[:1] in "+-" and not line.startswith(("+++", "---")):
+            f = cur if line[0] == "+" else (cur or old)
+            if f and f.endswith(CODE_EXT):
+                for rx in DEFS:
+                    m = rx.match(line[1:])
+                    if m and len(m.group(1)) > 2:
+                        k = (m.group(1), f)
+                        e = syms.setdefault(k, {"name": m.group(1), "file": f, "line": ln if line[0] == "+" else None, "added": False, "removed": False, "body": False})
+                        e["added" if line[0] == "+" else "removed"] = True
+                        if line[0] == "+":
+                            e["line"] = ln
+                        break
+            if line[0] == "+":
+                ln += 1
+    out = []
+    for e in syms.values():
+        if e["added"] and e["removed"]:
+            e["change"] = "signature"
+        elif e["added"]:
+            e["change"] = "added"
+        elif e["removed"]:
+            e["change"] = "removed"
+        else:
+            e["change"] = "body"
+        for k in ("added", "removed", "body"):
+            e.pop(k, None)
+        out.append(e)
+    return out
+
+
+def grep_refs(repo, ref, name):
+    try:
+        raw = git(repo, "grep", "-n", "-w", "-I", "-F", name, ref, "--")
+    except RuntimeError:
+        return []
+    hits = []
+    for row in raw.splitlines():
+        row = row.split(":", 1)[1] if row.startswith(ref + ":") else row
+        f, l, text = (row.split(":", 2) + ["", ""])[:3]
+        if l.isdigit():
+            hits.append((f, int(l), text))
+    return hits
+
+
+def release_ref(repo, base, ruler):
+    """本番に出ている物と比べる先。物差しの指定 → 最後のリリースの tag → 分からない、の順。"""
+    r = ruler.get("released_ref")
+    if r:
+        try:
+            git(repo, "rev-parse", "--verify", r + "^{commit}")
+            return r, "物差しの released_ref"
+        except RuntimeError:
+            return None, f"物差しの released_ref（{r}）が見つからない"
+    pat = ruler.get("release_tag_pattern")
+    args = ["describe", "--tags", "--abbrev=0"] + (["--match", pat] if pat else []) + [base]
+    try:
+        return git(repo, *args).strip(), "base から辿れる最後のリリースの tag"
+    except RuntimeError:
+        return None, "tag も released_ref も無い"
+
+
+def exists_at(repo, ref, path, name=None):
+    try:
+        text = git(repo, "show", f"{ref}:{path}")
+    except RuntimeError:
+        return False
+    return True if name is None else re.search(r"\b" + re.escape(name) + r"\b", text) is not None
+
+
+def build_index(repo, base, head, ruler):
+    rng = f"{base}...{head}"
+    rel, rel_how = release_ref(repo, base, ruler)
+    out = []
+    for e in changed_symbols(repo, rng):
+        ref = head if e["change"] != "removed" else base
+        hits = grep_refs(repo, ref if e["change"] != "removed" else head, e["name"])
+        defs, refs = [], []
+        for f, l, text in hits:
+            if any(rx.match(text) and rx.match(text).group(1) == e["name"] for rx in DEFS):
+                defs.append(f"{f}:{l}")
+            else:
+                refs.append(f"{f}:{l}")
+        own = f"{e['file']}:{e['line']}" if e["line"] else None
+        e["refs"] = refs[:REF_MAX]; e["refs_total"] = len(refs)
+        e["tests"] = sorted({r.rsplit(":", 1)[0] for r in refs if classify(r.rsplit(":", 1)[0]) == "test"})
+        e["other_defs"] = [d for d in defs if d != own and not d.startswith(e["file"] + ":")][:10]
+        e["released"] = None if rel is None else exists_at(repo, rel, e["file"], e["name"])
+        out.append(e)
+    files = [r.split("\t", 2)[2] for r in git(repo, "diff", "--numstat", rng).splitlines()]
+    file_rel = {f: (None if rel is None else exists_at(repo, rel, f)) for f in files}
+    return {"release_ref": rel, "release_how": rel_how, "symbols": out, "files_released": file_rel,
+            "note": "名前で探した近似。型や動的な呼び出しは解いていないので、取りこぼしと誤りがありうる"}
+
+
+def cmd_index(a):
+    ruler = load_json(a.ruler) if a.ruler else load_json(ASSETS / "config.default.json")
+    print(json.dumps(build_index(a.repo, a.base, a.head, ruler), ensure_ascii=False, indent=2))
 
 
 # ---------------------------------------------------------------- validate
@@ -246,6 +432,10 @@ def check(result, ruler, triage=None):
             errs.append(f"{f.get('id')}: line は1以上の整数")
         if matches(f.get("file", ""), ruler.get("skip_paths", [])):
             errs.append(f"{f.get('id')}: 物差しが見ないとしたパスへの指摘です（{f.get('file')}）")
+        if f.get("severity") == "must_fix" and not f.get("verified_by"):
+            errs.append(f"{f.get('id')}: マージ前に直す指摘には verified_by（何で確かめたか）を書いてください")
+        if f.get("compat") not in (None, "released", "unreleased", "unknown"):
+            errs.append(f"{f.get('id')}: compat は released・unreleased・unknown のどれか")
         if f.get("severity") == "must_fix" and not f.get("impact"):
             errs.append(f"{f.get('id')}: マージ前に直す指摘には impact（利用者やチームに何が起きるか）を書いてください")
         if f.get("fix", {}).get("systemic") and not f["fix"].get("systemic_evidence"):
@@ -255,6 +445,8 @@ def check(result, ruler, triage=None):
             errs.append(f"{h.get('id')}: reason_kind が分類にありません")
         if h.get("answer_form") == "choice" and not h.get("choices"):
             errs.append(f"{h.get('id')}: 選択肢（choices）がありません")
+        if h.get("blocking") and not h.get("material"):
+            errs.append(f"{h.get('id')}: 答えを待つ問いには material（判断の材料。file:line や仕様の箇所）を書いてください")
         if not isinstance(h.get("blocking"), bool):
             errs.append(f"{h.get('id')}: blocking（答えが出るまでマージを待つか）を true か false で書いてください")
         elif h.get("reason_kind") in ("human_required_path", "not_converging") and not h["blocking"]:
@@ -266,6 +458,12 @@ def check(result, ruler, triage=None):
         errs.append("人が見ると決めた場所に触れたのに、その理由で人に渡す項目がありません: " + ", ".join(triage["human_paths_hit"]))
     errs += check_course(result["triage"], triage)
     errs += check_coverage(result, ruler, triage)
+    if triage and triage.get("over_round_max") and not any(h.get("reason_kind") == "not_converging" for h in result["human_decisions"]):
+        errs.append("往復の上限を超えています。個々の指摘をやめ、「やり方を考え直す」を not_converging の項目として1つ返してください")
+    for r in result["rule_proposals"]:
+        ex = r.get("examples") or {}
+        if not ex.get("hit") or not ex.get("safe"):
+            errs.append(f"{r.get('id')}: ルール案に examples.hit（止まる変更の例）と examples.safe（止まってはいけない変更の例）を書いてください")
     if result.get("reader") not in (None, *READERS):
         errs.append("reader は author・reviewer・outsider のどれか")
     errs += check_text(result)
@@ -309,6 +507,15 @@ def check_coverage(result, ruler, triage):
         missing = [r["path"] for r in triage["per_file"] if not r.get("skip") and r["path"] not in listed]
         if missing:
             errs.append("確かめた範囲（coverage）に無い、変えたファイルがあります: " + ", ".join(missing[:10]) + ("…" if len(missing) > 10 else ""))
+    idx = (triage or {}).get("index")
+    if idx and result.get("triage", {}).get("depth") in ("standard", "deep"):
+        need = {}
+        for e in idx.get("symbols", []):
+            if e.get("refs_total"):
+                need[e["file"]] = need.get(e["file"], 0) + e["refs_total"]
+        for c in cov:
+            if c.get("file") in need and not isinstance(c.get("callers_seen"), int):
+                errs.append(f"coverage（{c['file']}）: 索引では呼び出し元が {need[c['file']]} か所あります。callers_seen（見た数）を書いてください")
     blocks = set(ruler.get("block_on", ["must_fix"]))
     passing = not any(f.get("severity") in blocks for f in result.get("findings", [])) and not any(h.get("blocking") for h in result.get("human_decisions", []))
     if passing and not result.get("pass_reasons"):
@@ -358,6 +565,45 @@ def check_text(result):
     return errs
 
 
+def check_lines(result, repo):
+    """指摘の file:line が、レビューした版に本当にあるか。確かめたことだけ言う（P2）を形で支える。"""
+    errs, head = [], result["change"].get("head") or "HEAD"
+    base = result["change"].get("base") or "main"
+    for f in result.get("findings", []):
+        text = None
+        for ref in (head, base):
+            try:
+                text = git(repo, "show", f"{ref}:{f.get('file')}"); break
+            except RuntimeError:
+                continue
+        if text is None:
+            errs.append(f"{f.get('id')}: {f.get('file')} がレビューした版にありません")
+        elif isinstance(f.get("line"), int) and f["line"] > len(text.splitlines()):
+            errs.append(f"{f.get('id')}: {f.get('file')} は {len(text.splitlines())} 行しかありません（line {f['line']}）")
+    return errs
+
+
+def apply_learnings(result, learnings):
+    """利用者の学びを当てる。止める重さの指摘は消さず、外れが多い種類だと添えるだけにする。"""
+    kept, hidden = [], result.get("suppressed", [])
+    for f in result.get("findings", []):
+        hit = next((l for l in learnings if l.get("kind") and l["kind"] == f.get("kind")
+                    and (not l.get("path") or matches(f.get("file", ""), [l["path"]]))), None)
+        if not hit:
+            kept.append(f); continue
+        if f.get("severity") == "must_fix":
+            f["learning_note"] = f"過去に外れが多かった種類（{hit.get('why', '')}）。確かめ直したうえで出しています"
+            kept.append(f)
+        elif hit.get("action") == "downgrade" and f.get("severity") == "should_fix":
+            f["severity"] = "nit"; f["learning_note"] = f"過去の反応から軽くしました（{hit.get('why', '')}）"; kept.append(f)
+        else:
+            hidden.append({"id": f.get("id"), "kind": f.get("kind"), "file": f.get("file"), "title": f.get("title"), "why": hit.get("why", "")})
+    result["findings"] = kept
+    if hidden:
+        result["suppressed"] = hidden
+    return result
+
+
 def verdict_of(result, ruler):
     """止める指摘があれば block。答えが出るまで待つ問い（blocking）があれば needs_human。添えるだけの問いは判定を変えない。"""
     block_on = set(ruler.get("block_on", ["must_fix"]))
@@ -372,13 +618,29 @@ def cmd_validate(a):
     result = load_json(a.result)
     ruler = load_json(a.ruler) if a.ruler else load_json(ASSETS / "config.default.json")
     triage = load_json(a.triage) if a.triage else None
+    if triage is not None and a.index:
+        triage["index"] = load_json(a.index)
+    elif a.index:
+        triage = {"index": load_json(a.index)}
     errs, warns = check(result, ruler, triage)
+    if a.repo:
+        errs += check_lines(result, a.repo)
     for w in warns:
         print("注意: " + w, file=sys.stderr)
     if errs:
         for e in errs:
             print("直してください: " + e, file=sys.stderr)
         sys.exit(1)
+    if triage and triage.get("index"):
+        totals = {}
+        for e in triage["index"].get("symbols", []):
+            totals[e["file"]] = totals.get(e["file"], 0) + e.get("refs_total", 0)
+        for c in result.get("coverage", []):
+            if c.get("file") in totals and isinstance(c.get("callers_seen"), int):
+                c["callers_total"] = totals[c["file"]]
+        result["index_note"] = triage["index"].get("note")
+        result["release"] = {"ref": triage["index"].get("release_ref"), "how": triage["index"].get("release_how")}
+    apply_learnings(result, ruler.get("learnings", []))
     result["verdict"] = verdict_of(result, ruler)
     Path(a.result).write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"verdict": result["verdict"], "verdict_ja": VERDICT_JA[result["verdict"]]}, ensure_ascii=False))
@@ -461,10 +723,14 @@ def must_block(i, f, reader, result):
                    + (f"（同じ原因の場所: {'、'.join(loc(result, *split_loc(e)) for e in ev)}）" if ev else ""))
     else:
         out.append(f"- 直し方: {fx['local']}")
+    if f.get("compat"):
+        out.append("- 本番との関係: " + COMPAT[f["compat"]])
     if f.get("verified_by"):
         out.append(f"- 確かめ方: {f['verified_by']}")
     if f.get("rule_source"):
         out.append(f"- 決まりの出どころ: {f['rule_source']}")
+    if f.get("learning_note"):
+        out.append(f"- 補足: {f['learning_note']}")
     return out + [""]
 
 
@@ -490,8 +756,13 @@ def coverage_block(result, n):
         for c in cov:
             res = COVER.get(c.get("result"), c.get("result", ""))
             note = f"（{clip(c['note'])}）" if c.get("note") else ""
-            out.append(f"| {loc(result, c['file'])} | {clip(c['checked'])} | {res}{note} |")
+            checked = clip(c["checked"])
+            if isinstance(c.get("callers_seen"), int) and isinstance(c.get("callers_total"), int):
+                checked += f"。呼び出し元 {c['callers_total']}か所のうち {c['callers_seen']}か所を見た"
+            out.append(f"| {loc(result, c['file'])} | {checked} | {res}{note} |")
         out.append("")
+        if any("callers_total" in c for c in cov):
+            out.append("- 呼び出し元の数は、名前で repo 全体を探した近似です")
     if result.get("checked_aspects"):
         out.append("- 確かめた観点: " + "、".join(result["checked_aspects"]))
     if result.get("unchecked_aspects"):
@@ -501,6 +772,9 @@ def coverage_block(result, n):
     t = result["triage"]
     for f in (t.get("focus") or [])[:n]:
         out.append(f"- 特によく見たファイル: `{f['file']}`（{clip(f['because'])}）")
+    sup = result.get("suppressed") or []
+    if sup:
+        out.append(f"- 出していない指摘: {len(sup)}件（過去の反応で、不要とされることが多かった種類のため）")
     return out + [""]
 
 
@@ -558,6 +832,11 @@ def render_human(result, reader=None):
             body = r["content"].split("\n")
             if len(body) <= 8:
                 out += ["", "  ```"] + ["  " + x for x in body] + ["  ```", ""]
+            ex = r.get("examples") or {}
+            if ex.get("hit"):
+                out.append(f"  - 止まる例: {ex['hit']}")
+            if ex.get("safe"):
+                out.append(f"  - 止まらない例: {ex['safe']}")
             if r.get("false_positive_risk"):
                 out.append(f"  - 誤って止める恐れ: {r['false_positive_risk']}")
         if hidden_rule:
@@ -603,6 +882,7 @@ def render_agent(result):
         "rule_proposals": result["rule_proposals"],
         "pre_existing": result.get("pre_existing", []),
         "coverage": result.get("coverage", []),
+        "suppressed": result.get("suppressed", []),
         "pass_reasons": result.get("pass_reasons", []),
         "not_reviewed": result["not_reviewed"],
     }
@@ -654,6 +934,7 @@ def render_github(result):
                      f"- **この PR での直し{'（おすすめ）' if fx.get('recommended', 'local') == 'local' else ''}**: {fx['local']}"]
         else:
             body += ["", "<details><summary>直し方の案</summary>", "", fx["local"], "</details>"]
+        body.append(f"\n<!-- monosashi:{f['id']} kind={f.get('kind', '')} -->")
         comments.append({"path": f["file"], "line": f["line"], "side": "RIGHT", "body": "\n".join(body)})
     return {"summary": "\n".join(s) + "\n", "comments": comments}
 
@@ -687,18 +968,89 @@ def cmd_post(a):
     print(r.stdout)
 
 
+# ---------------------------------------------------------------- learn
+
+MARK = re.compile(r"<!-- monosashi:(F\d+) kind=([\w-]*) -->")
+
+
+def gh_json(*args):
+    r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+    if r.returncode:
+        fail("gh api が失敗しました: " + r.stderr.strip()[:300], 1)
+    return json.loads(r.stdout or "[]")
+
+
+def summarize_reactions(comments):
+    """monosashi が出した行コメントへの反応を、種類と置き場所の組で数える。"""
+    by_id = {c["id"]: c for c in comments}
+    stats = {}
+    for c in comments:
+        m = MARK.search(c.get("body") or "")
+        if not m or not m.group(2):
+            continue
+        top = "/".join(c.get("path", "").split("/")[:2]) + "/**" if "/" in c.get("path", "") else c.get("path", "")
+        e = stats.setdefault((m.group(2), top), {"kind": m.group(2), "path": top, "up": 0, "down": 0, "replies": []})
+        rx = c.get("reactions") or {}
+        e["up"] += rx.get("+1", 0); e["down"] += rx.get("-1", 0)
+    for c in comments:
+        parent = by_id.get(c.get("in_reply_to_id"))
+        if parent:
+            m = MARK.search(parent.get("body") or "")
+            if m and m.group(2):
+                top = "/".join(parent.get("path", "").split("/")[:2]) + "/**" if "/" in parent.get("path", "") else parent.get("path", "")
+                stats.get((m.group(2), top), {"replies": []})["replies"].append((c.get("body") or "")[:120])
+    props = []
+    for e in stats.values():
+        n = e["up"] + e["down"]
+        if e["down"] >= 3 and e["down"] / n >= 0.6:
+            props.append(dict(e, action="suppress", why=f"👎 {e['down']} / {n}"))
+        elif e["down"] >= 2 and e["down"] / n >= 0.5:
+            props.append(dict(e, action="downgrade", why=f"👎 {e['down']} / {n}"))
+    return {"stats": list(stats.values()), "proposals": props,
+            "note": "案だけ。足すかは人が決め、決めたものを learn add で足す"}
+
+
+def cmd_learn(a):
+    path = Path(a.learnings or LEARNINGS)
+    data = load_json(path) if path.exists() else {"version": "1", "learnings": []}
+    if a.action == "list":
+        print(json.dumps(data, ensure_ascii=False, indent=2)); return
+    if a.action == "github":
+        if not a.repo:
+            fail("--repo owner/name を指定してください")
+        comments = gh_json(f"repos/{a.repo}/pulls/comments?per_page=100&sort=created&direction=desc" + (f"&since={a.since}" if a.since else ""))
+        print(json.dumps(summarize_reactions(comments), ensure_ascii=False, indent=2)); return
+    if a.action == "add":
+        if not a.kind or not a.why:
+            fail("--kind と --why を指定してください（--path と --action は任意）")
+        item = {"kind": a.kind, "path": a.path or "", "action": a.do or "suppress", "why": a.why, "source": a.source or "chat",
+                "added": __import__("datetime").date.today().isoformat()}
+        data["learnings"] = [l for l in data["learnings"] if not (l["kind"] == item["kind"] and l.get("path", "") == item["path"])] + [item]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(item, ensure_ascii=False)); return
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="monosashi.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("ruler", help="物差しを重ねる")
     r.add_argument("--repo"); r.add_argument("--base", default="main")
     r.add_argument("--call", help="呼び出し時の指定（JSON）"); r.add_argument("--user-config")
+    r.add_argument("--learnings", help="学びのファイル。省略すると ~/.config/monosashi/learnings.json")
     t = sub.add_parser("triage", help="見立ての材料を出す")
     t.add_argument("--repo", required=True); t.add_argument("--base", default="main"); t.add_argument("--head", default="HEAD")
     t.add_argument("--ruler", help="ruler の出力の JSON"); t.add_argument("--previous", help="前回の結果の JSON")
     t.add_argument("--me", help="呼んだ人の email。省略すると git config user.email")
     v = sub.add_parser("validate", help="結果を確かめ、判定を計算して書き込む")
     v.add_argument("result"); v.add_argument("--ruler"); v.add_argument("--triage", help="triage の出力の JSON")
+    v.add_argument("--index", help="index の出力の JSON"); v.add_argument("--repo", help="指摘の file:line がレビューした版にあるかを確かめる repo")
+    x = sub.add_parser("index", help="呼び出し元・試験・同じ名前の定義を集め、本番に出ているかを見る")
+    x.add_argument("--repo", required=True); x.add_argument("--base", default="main"); x.add_argument("--head", default="HEAD"); x.add_argument("--ruler")
+    n = sub.add_parser("learn", help="反応から学びの案を作る・人が決めた学びを足す")
+    n.add_argument("action", choices=["github", "add", "list"]); n.add_argument("--repo", help="owner/name（github のとき）")
+    n.add_argument("--since"); n.add_argument("--kind"); n.add_argument("--path"); n.add_argument("--do", choices=["suppress", "downgrade"])
+    n.add_argument("--why"); n.add_argument("--source", choices=["github", "chat"]); n.add_argument("--learnings")
     d = sub.add_parser("render", help="結果を描き分ける")
     d.add_argument("result"); d.add_argument("--form", choices=["human", "agent", "github"], default="human")
     d.add_argument("--reader", choices=READERS, help="human の形の読み手。省略すると結果の reader")
@@ -706,7 +1058,8 @@ def main(argv=None):
     o.add_argument("result"); o.add_argument("--repo", required=True, help="owner/name"); o.add_argument("--pr", required=True)
     o.add_argument("--yes", action="store_true", help="本当に投稿する")
     a = p.parse_args(argv)
-    {"ruler": cmd_ruler, "triage": cmd_triage, "validate": cmd_validate, "render": cmd_render, "post": cmd_post}[a.cmd](a)
+    {"ruler": cmd_ruler, "triage": cmd_triage, "index": cmd_index, "validate": cmd_validate, "render": cmd_render,
+     "post": cmd_post, "learn": cmd_learn}[a.cmd](a)
 
 
 if __name__ == "__main__":

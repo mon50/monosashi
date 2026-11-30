@@ -231,6 +231,18 @@
           "impact": {
             "type": "string",
             "description": "利用者やチームに何が起きるかを、コードの名前を使わずに1文で（120字以内）。must_fix では必ず書く"
+          },
+          "compat": {
+            "enum": [
+              "released",
+              "unreleased",
+              "unknown"
+            ],
+            "description": "変えた物が本番に出ているか（index の released から）"
+          },
+          "learning_note": {
+            "type": "string",
+            "description": "validate が学びを当てたときに書く。自分では書かない"
           }
         }
       }
@@ -287,7 +299,8 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "答えを待つ問いでは必ず書く"
           },
           "ai_view": {
             "type": "string"
@@ -317,7 +330,8 @@
           "id",
           "place",
           "content",
-          "covers"
+          "covers",
+          "examples"
         ],
         "properties": {
           "id": {
@@ -344,6 +358,24 @@
           "line": {
             "type": "integer",
             "minimum": 1
+          },
+          "examples": {
+            "type": "object",
+            "required": [
+              "hit",
+              "safe"
+            ],
+            "properties": {
+              "hit": {
+                "type": "string"
+              },
+              "safe": {
+                "type": "string"
+              },
+              "unrelated": {
+                "type": "string"
+              }
+            }
           }
         }
       }
@@ -426,6 +458,14 @@
           "note": {
             "type": "string",
             "description": "100字以内。issue 以外では必ず書く。ok なら、何を確かめたから問題ないか"
+          },
+          "callers_seen": {
+            "type": "integer",
+            "description": "索引の呼び出し元のうち、見た数"
+          },
+          "callers_total": {
+            "type": "integer",
+            "description": "validate が索引から書く。自分では書かない"
           }
         }
       }
@@ -450,6 +490,13 @@
         "type": "string"
       },
       "description": "マージしてよい判定のとき必ず。何を確かめて、なぜ問題ないか（1件150字以内）"
+    },
+    "suppressed": {
+      "type": "array",
+      "description": "validate が学びで出さなかった指摘。自分では書かない",
+      "items": {
+        "type": "object"
+      }
     }
   }
 }

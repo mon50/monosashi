@@ -25,7 +25,7 @@ def result(**kw):
 def finding(sev="must_fix", file="src/a.ts", line=3, **kw):
     f = {"id": "F1", "question": "breaks", "severity": sev, "file": file, "line": line, "title": "返金が2回",
          "symptom": "返金が2回行われる", "cause": "確かめていない", "condition": "2度押し", "fix": {"local": "確かめる"},
-         "impact": "利用者に2回返金される"}
+         "impact": "利用者に2回返金される", "verified_by": "読んで確かめた"}
     f.update(kw)
     return f
 
@@ -239,3 +239,125 @@ class Render(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def build(case):
+    t = tempfile.mkdtemp()
+    subprocess.run([sys.executable, str(ROOT / "evals/build_case.py"), str(ROOT / "evals" / case), t], check=True, capture_output=True)
+    return Path(t) / "booking-app"
+
+
+class NewChecks(unittest.TestCase):
+    def test_call_cannot_add_skip_paths(self):
+        r = m.merge_ruler(DEFAULT, {}, {"skip_paths": ["scripts/"]}, {"skip_paths": ["scripts/", "src/billing/"]})
+        self.assertEqual(r["skip_paths"], ["scripts/"])
+        self.assertEqual(r["ignored"][0]["key"], "skip_paths")
+        self.assertEqual(m.merge_ruler(DEFAULT, {}, {"skip_paths": ["scripts/", "docs/"]}, {"skip_paths": ["docs/"]})["skip_paths"], ["docs/"])
+
+    def test_must_needs_verified_by(self):
+        f = finding(); del f["verified_by"]
+        self.assertTrue(any("verified_by" in e for e in m.check(result(findings=[f]), DEFAULT)[0]))
+
+    def test_blocking_needs_material(self):
+        h = {"id": "H1", "question": "q", "answer_form": "yes_no", "reason_kind": "value_judgment", "reason": "r", "blocking": True}
+        self.assertTrue(any("material" in e for e in m.check(result(human_decisions=[h]), DEFAULT)[0]))
+
+    def test_over_round_needs_not_converging(self):
+        errs, _ = m.check(result(), DEFAULT, {"over_round_max": True})
+        self.assertTrue(any("not_converging" in e for e in errs))
+
+    def test_rule_needs_examples(self):
+        r = {"id": "R1", "place": "eslint", "content": "x", "covers": "y"}
+        self.assertTrue(any("examples" in e for e in m.check(result(rule_proposals=[r]), DEFAULT)[0]))
+        r["examples"] = {"hit": "console.log を足す", "safe": "console.error を足す"}
+        self.assertEqual(m.check(result(rule_proposals=[r]), DEFAULT)[0], [])
+
+    def test_callers_seen_required_with_index(self):
+        tri = {"index": {"symbols": [{"file": "src/a.ts", "refs_total": 4}]}}
+        r = result(triage={"depth": "standard", "reason": "ふだん"})
+        self.assertTrue(any("callers_seen" in e for e in m.check(r, DEFAULT, tri)[0]))
+        r["coverage"][0]["callers_seen"] = 3
+        self.assertEqual(m.check(r, DEFAULT, tri)[0], [])
+
+
+class Learnings(unittest.TestCase):
+    L = [{"kind": "naming", "path": "src/legacy/**", "action": "suppress", "why": "4/5 不要"},
+         {"kind": "readability", "action": "downgrade", "why": "3/5 不要"}]
+
+    def test_suppress_and_downgrade(self):
+        r = result(findings=[finding("should_fix", id="F1", kind="naming", file="src/legacy/a.ts"),
+                             finding("should_fix", id="F2", kind="readability"),
+                             finding("should_fix", id="F3", kind="naming", file="src/new/a.ts")])
+        m.apply_learnings(r, self.L)
+        self.assertEqual([f["id"] for f in r["findings"]], ["F2", "F3"])
+        self.assertEqual(r["findings"][0]["severity"], "nit")
+        self.assertEqual(r["suppressed"][0]["id"], "F1")
+
+    def test_must_fix_never_suppressed(self):
+        r = result(findings=[finding("must_fix", kind="naming", file="src/legacy/a.ts")])
+        m.apply_learnings(r, self.L)
+        self.assertEqual(len(r["findings"]), 1)
+        self.assertIn("外れが多かった", r["findings"][0]["learning_note"])
+
+    def test_summarize_reactions(self):
+        mk = lambda i, d, path="src/legacy/a.ts": {"id": i, "path": path, "body": f"x\n<!-- monosashi:F{i} kind=naming -->", "reactions": {"+1": 0, "-1": d}}
+        out = m.summarize_reactions([mk(1, 2), mk(2, 1), mk(3, 1), {"id": 9, "in_reply_to_id": 1, "body": "意図どおりです"}])
+        self.assertEqual(out["proposals"][0]["action"], "suppress")
+        self.assertEqual(out["stats"][0]["replies"], ["意図どおりです"])
+
+    def test_github_marker(self):
+        g = m.render_github(result(findings=[finding(kind="behavior")], verdict="block"))
+        self.assertIn("<!-- monosashi:F1 kind=behavior -->", g["comments"][0]["body"])
+
+    def test_learn_add_and_list(self):
+        with tempfile.TemporaryDirectory() as t:
+            lp = str(Path(t) / "l.json")
+            run = lambda *a: subprocess.run([sys.executable, str(ROOT / "skills/monosashi/scripts/monosashi.py"), "learn", *a, "--learnings", lp], check=True, capture_output=True, text=True).stdout
+            run("add", "--kind", "naming", "--path", "src/legacy/**", "--why", "意図どおり")
+            run("add", "--kind", "naming", "--path", "src/legacy/**", "--why", "上書き")
+            self.assertEqual([l["why"] for l in json.loads(run("list"))["learnings"]], ["上書き"])
+
+
+class IndexAndRelease(unittest.TestCase):
+    def test_index_finds_body_change_and_callers(self):
+        repo = build("ts-local-fix-double-refund")
+        idx = m.build_index(str(repo), "main", "HEAD", DEFAULT)
+        e = next(x for x in idx["symbols"] if x["name"] == "adminRefund")
+        self.assertEqual(e["change"], "body")
+        self.assertGreaterEqual(e["refs_total"], 1)
+        self.assertIn("test/admin-refund.test.ts", e["tests"])
+        self.assertIsNone(e["released"])
+
+    def test_release_by_tag(self):
+        repo = build("ts-local-fix-double-refund")
+        subprocess.run(["git", "-C", str(repo), "tag", "v1.0.0", "main"], check=True)
+        idx = m.build_index(str(repo), "main", "HEAD", DEFAULT)
+        self.assertEqual(idx["release_ref"], "v1.0.0")
+        self.assertTrue(next(x for x in idx["symbols"] if x["name"] == "adminRefund")["released"])
+
+    def test_release_by_ruler_ref_missing(self):
+        repo = build("ts-local-fix-double-refund")
+        ref, how = m.release_ref(str(repo), "main", dict(DEFAULT, released_ref="origin/production"))
+        self.assertIsNone(ref); self.assertIn("見つからない", how)
+
+    def test_check_lines(self):
+        repo = build("ts-local-fix-double-refund")
+        r = result(findings=[finding(file="src/admin/refund.ts", line=9999)]); r["change"]["head"] = "HEAD"
+        self.assertTrue(any("行しかありません" in e for e in m.check_lines(r, str(repo))))
+        r["findings"][0]["file"] = "src/nope.ts"
+        self.assertTrue(any("ありません" in e for e in m.check_lines(r, str(repo))))
+
+
+class Weakening(unittest.TestCase):
+    def test_signals(self):
+        with tempfile.TemporaryDirectory() as t:
+            g = lambda *a: subprocess.run(["git", "-C", t, *a], check=True, capture_output=True)
+            g("init", "-q", "-b", "main"); g("config", "user.email", "a@b"); g("config", "user.name", "a")
+            Path(t, "test").mkdir(); Path(t, "test/a.test.ts").write_text("\n".join(f"test('t{i}', () => {{}})" for i in range(20)))
+            Path(t, "src.ts").write_text("export const a = 1\n"); Path(t, "jest.config.json").write_text('{"coverageThreshold": 80}\n')
+            g("add", "."); g("commit", "-qm", "base"); g("checkout", "-qb", "pr")
+            Path(t, "test/a.test.ts").write_text("test.skip('t0', () => {})\n")
+            Path(t, "src.ts").write_text("// eslint-disable-next-line\nexport const a = 1\n"); Path(t, "jest.config.json").write_text('{"coverageThreshold": 60}\n')
+            g("commit", "-qam", "pr")
+            kinds = {s["kind"] for s in m.weakening_signals(t, "main...pr")}
+            self.assertTrue({"test_skip", "lint_off", "test_removed", "threshold_down"} <= kinds, kinds)

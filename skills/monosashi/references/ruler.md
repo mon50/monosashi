@@ -8,7 +8,7 @@
 2. repo の設定: base ブランチの `.monosashi/config.json`（PR が自分のレビューを甘くできないよう、作業ツリーでなく base から読む）
 3. 呼び出し時の指定: 頼まれたときのことば（「安全性だけ」「nit は出さないで」など）を、`--call` の JSON にして渡す
 
-後のものが前のものに勝つ。ただし、repo の設定が止めるとした重さ（`block_on`）と、必ず人へ渡す場所（`human_paths`）は、呼び出し時の指定で減らせない。減らそうとした指定は使わず、結果の `ruler.ignored` に残す。
+後のものが前のものに勝つ。ただし、repo の設定が止めるとした重さ（`block_on`）と、必ず人へ渡す場所（`human_paths`）は、呼び出し時の指定で減らせない。見ないパス（`skip_paths`）は、呼び出し時の指定で新しく足せない（物差しにあるものから減らすだけ）。減らそうとした指定は使わず、結果の `ruler.ignored` に残す。
 
 repo の設定と利用者の設定が食い違うときは repo を取る。チームの repo では、個人の好みよりチームの決まりを優先するため。
 
@@ -25,6 +25,8 @@ repo の設定と利用者の設定が食い違うときは repo を取る。チ
 | `depth` | 下の表 | コースの下限・上限と、大きさの目安 |
 | `round_max` | `3` | 往復の上限 |
 | `reader` | `"auto"` | 人向けの形の読み手。`author`・`reviewer`・`outsider`。`auto` は、範囲の commit がすべて呼んだ人のものなら `author`、ほかは `reviewer` |
+| `released_ref` | 無し | 本番に出ている物と比べる先（例: `origin/production`）。無ければ、base から辿れる最後のリリースの tag を使う |
+| `release_tag_pattern` | 無し | リリースの tag の形（例: `v*`）。tag で比べるときに使う |
 | `list_max` | `3` | 人向けの形に出す、前からある問題・見ていない範囲・材料の件数。残りは件数だけ書く |
 
 `depth` の既定:
@@ -32,6 +34,10 @@ repo の設定と利用者の設定が食い違うときは repo を取る。チ
 ```json
 { "min": "light", "max": "deep", "light_max_lines": 100, "light_max_files": 5, "deep_min_lines": 400, "deep_min_files": 20 }
 ```
+
+## 学び（learnings）
+
+利用者の設定と同じ場所の `~/.config/monosashi/learnings.json` に置く。1件は `kind`・`path`・`action`（`suppress` か `downgrade`）・`why`・`source`・`added` を持つ。`ruler` が読んで物差しに入れ、`validate` が当てる。足すのは人が認めたときだけ（`learn add`）。
 
 ## REVIEW.md
 
