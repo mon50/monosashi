@@ -10,7 +10,7 @@ export function parseCancelRequest(body: unknown): CancelRequest {
   if (reason !== undefined && reason !== null && typeof reason !== "string") {
     throw new Error("理由は文字で書いてください");
   }
-  // 改行やタブは空白にし、長さをそろえる。理由はメールや管理画面の一覧に出るため
+  // 改行やタブは空白にし、長さをそろえる。理由は管理画面の一覧に出るため
   const cleaned = typeof reason === "string" ? reason.replace(/[\r\n\t]/g, " ").trim().slice(0, MAX_REASON) : "";
   return { id, reason: cleaned === "" ? null : cleaned };
 }

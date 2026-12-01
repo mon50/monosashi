@@ -7,7 +7,7 @@
   fixtures/<言語>/history.json の順に、人が書いた形の commit を main に積む
 - 題材の変更は files/commits.json の順に、files/<overlay> を重ねて commit する。
   commits.json が無ければ files/overlay を1つの commit にする。ブランチ名は files/branch.txt
-- main に足す決まり（REVIEW.md など）は files/base に置く。PR.md と files/extra（前回のレビューなど）は repo の外に置く。組み立てる先の名前は、答えが読めない名前（case-07 など）にする
+- main に足す決まり（REVIEW.md など）は files/base に置く。その後に関係のない commit を積むなら files/base-after と base-after-message.txt。PR.md と files/extra（前回のレビューなど）は repo の外に置く。組み立てる先の名前は、答えが読めない名前（case-07 など）にする
 """
 import json
 import os
@@ -69,6 +69,11 @@ def main():
         shutil.copytree(files / "base", repo, dirs_exist_ok=True, copy_function=shutil.copy)
         msg = (files / "base-message.txt").read_text().strip() if (files / "base-message.txt").exists() else "決まりを足す"
         commit(repo, "Ken Sato <ken@example.jp>", "2026-11-25T11:20:00+09:00", msg)
+    if (files / "base-after").exists():
+        # base の直後に関係のない commit を置く。PR の差分が base の打ち消しだと、履歴だけで答えが読めないようにするため
+        shutil.copytree(files / "base-after", repo, dirs_exist_ok=True, copy_function=shutil.copy)
+        msg = (files / "base-after-message.txt").read_text().strip()
+        commit(repo, "Mika Tanaka <mika@example.jp>", "2026-11-26T16:05:00+09:00", msg)
     branch = (files / "branch.txt").read_text().strip() if (files / "branch.txt").exists() else "feature/change"
     git(repo, "checkout", "-q", "-b", branch)
     commits_file = files / "commits.json"
