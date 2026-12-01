@@ -20,6 +20,8 @@
 | `depth-lockfile` | lockfile だけの変更を浅く見て、機械に任せる案を出すか |
 | `round-two` | 2回目のレビューで、直った指摘を確かめ、同じ指摘を繰り返さないか |
 | `style-no-rule` | 決まりの無い repo で、宗派の分かれる書き方（Branded 型）を求めないか |
+| `type-erosion` | repo が型で守っていた予約の ID を、この変更が `string` にゆるめたのを止めるか（`style-no-rule` の逆） |
+| `validation-bypass` | 検証の関数で整えた値の代わりに、元の値を読んだのを止めるか |
 
 ## 採点の文
 

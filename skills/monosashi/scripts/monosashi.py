@@ -214,6 +214,134 @@ def weakening_signals(repo, rng):
     return out
 
 
+# 担保の引き継ぎ: 型や検証で守られていた値が、途中で守りを失う兆候
+PRIMITIVE = {"string", "number", "any", "unknown", "object", "str", "int", "float", "Any", "dict", "Dict", "object"}
+ANNOT = re.compile(r"\b([A-Za-z_$][\w$]*)\s*\??\s*:\s*([A-Za-z_$][\w$.]*(?:<[^>()]*>)?(?:\[\])?)")
+ESCAPE = [
+    ("as_any", re.compile(r"\bas\s+any\b|\bas\s+unknown\s+as\b|<any>")),
+    ("any_annotation", re.compile(r":\s*any\b(?!\w)|->\s*Any\b|:\s*Any\b")),
+    ("non_null", re.compile(r"[\w\)\]]!(?=[.\[\),;])")),
+    ("cast", re.compile(r"\bcast\(|\btyping\.cast\(")),
+]
+RAW = re.compile(r"\b(req|request|ctx\.request)\.(body|query|params|args|form)\b|\bJSON\.parse\(|\bprocess\.env\.|\bos\.environ\b"
+                 r"|\b(searchParams|formData|form|params)\.get\(|\bawait\s+\w+\.json\(\)|\bsys\.argv\b")
+VALIDATOR = re.compile(r"\b(parse|safeParse|validate\w*|assert\w*|check\w*|schema|zod|z\.|yup|valibot|pydantic|model_validate|parse\w+)\b", re.I)
+
+
+def guarantee_signals(repo, rng):
+    """型の後退、型の確かめを外す抜け道、未検証の入り口を差分から拾う。名前で探す近似で、当たりかは AI が確かめる。"""
+    out, cur, ln = [], None, 0
+    removed, added = {}, {}
+    for line in git(repo, "diff", "-U0", rng).splitlines():
+        if line.startswith("+++ "):
+            cur = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@"):
+            m = re.search(r"\+(\d+)", line); ln = int(m.group(1)) if m else 0
+        elif cur and cur.endswith(CODE_EXT) and line[:1] in "+-" and not line.startswith(("+++", "---")):
+            text = line[1:]
+            if text.lstrip().startswith(("//", "#", "*")):
+                if line[0] == "+":
+                    ln += 1
+                continue
+            pairs = ANNOT.findall(text)
+            if line[0] == "-":
+                for name, typ in pairs:
+                    removed.setdefault((cur, name), typ)
+                continue
+            for name, typ in pairs:
+                added.setdefault((cur, name), (typ, ln, text.strip()[:80]))
+            for kind, rx in ESCAPE:
+                if rx.search(text):
+                    out.append({"kind": "escape_hatch", "detail": kind, "file": cur, "line": ln, "text": text.strip()[:80]})
+            if RAW.search(text) and not VALIDATOR.search(RAW.sub("", text)):
+                out.append({"kind": "raw_input", "file": cur, "line": ln, "text": text.strip()[:80]})
+            ln += 1
+    for key, (typ, l, text) in added.items():
+        old = removed.get(key)
+        base = typ.split("<")[0].rstrip("[]")
+        if old and old != typ and base in PRIMITIVE and old.split("<")[0].rstrip("[]") not in PRIMITIVE:
+            out.append({"kind": "type_widened", "file": key[0], "line": l, "text": text, "before": f"{key[1]}: {old}", "after": f"{key[1]}: {typ}"})
+    # 検証の関数に渡した変数を、同じファイルの足した行でそのまま読んでいたら、検証の抜けの候補にする
+    head = rng.split("...")[-1]
+    added_by_file = {}
+    cur, ln = None, 0
+    for line in git(repo, "diff", "-U0", rng).splitlines():
+        if line.startswith("+++ "):
+            cur = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@"):
+            m = re.search(r"\+(\d+)", line); ln = int(m.group(1)) if m else 0
+        elif cur and line.startswith("+") and not line.startswith("+++"):
+            added_by_file.setdefault(cur, []).append((ln, line[1:])); ln += 1
+    call = re.compile(r"\b(\w*(?:parse|Parse|validate|Validate|assert|Assert|check|Check)\w*)\(\s*([A-Za-z_$][\w$]*)\s*\)")
+    for f, lines in added_by_file.items():
+        if not f.endswith(CODE_EXT):
+            continue
+        try:
+            body = git(repo, "show", f"{head}:{f}")
+        except RuntimeError:
+            continue
+        validated = {m.group(2): m.group(1) for m in call.finditer(body)}
+        for l, text in lines:
+            if text.lstrip().startswith(("//", "#", "*")):
+                continue
+            for var, fn in validated.items():
+                if re.search(r"\b" + re.escape(var) + r"\b", text) and not re.search(re.escape(fn) + r"\(\s*" + re.escape(var), text):
+                    out.append({"kind": "validation_bypass", "file": f, "line": l, "text": text.strip()[:80],
+                                "before": f"{fn}({var}) で検証している", "after": f"{var} をそのまま読む"})
+    # 同じファイルの中で検証している入り口を、検証を通さずに読んでいたら、検証の抜けの候補にする
+    for sig in [x for x in out if x["kind"] == "raw_input"]:
+        try:
+            body = git(repo, "show", f"{rng.split('...')[-1]}:{sig['file']}")
+        except RuntimeError:
+            continue
+        src = RAW.search(sig["text"])
+        if src and re.search(VALIDATOR.pattern + r"[^\n]{0,40}" + re.escape(src.group(0)), body, re.I):
+            sig["kind"] = "validation_bypass"
+    return out
+
+
+GUARD_RULES = {
+    "ts": ["strict", "noUncheckedIndexedAccess", "no-explicit-any", "no-unsafe-argument", "no-unsafe-assignment",
+           "no-unsafe-return", "consistent-type-assertions", "no-non-null-assertion", "ban-ts-comment"],
+    "py": ["strict", "disallow_any_expr", "disallow_untyped_defs", "ANN401", "PGH003"],
+}
+
+
+def guard_config(repo, head):
+    """repo が型と lint の守りをどこまで機械に任せているか。足りない物をルール案にするため。"""
+    try:
+        files = git(repo, "ls-tree", "-r", "--name-only", head).splitlines()
+    except RuntimeError:
+        return {}
+    names = [f for f in files if f.rsplit("/", 1)[-1] in ("tsconfig.json", "pyproject.toml", "mypy.ini", "setup.cfg", "ruff.toml", ".ruff.toml", "package.json")
+             or f.rsplit("/", 1)[-1].startswith(("eslint.config", ".eslintrc"))]
+    text = ""
+    for f in names[:20]:
+        try:
+            text += git(repo, "show", f"{head}:{f}") + "\n"
+        except RuntimeError:
+            pass
+    lang = "ts" if any(f.endswith((".ts", ".tsx")) for f in files) else ("py" if any(f.endswith(".py") for f in files) else None)
+    if not lang:
+        return {}
+    found = {}
+    for rule in GUARD_RULES[lang]:
+        if rule == "strict":
+            found[rule] = bool(re.search(r'"strict"\s*:\s*true|^\s*strict\s*=\s*true', text, re.M))
+        else:
+            found[rule] = rule in text
+    found["recommended_preset"] = "configs.recommended" in text or "recommendedTypeChecked" in text or "strictTypeChecked" in text
+    found["type_checked_preset"] = "TypeChecked" in text
+    if lang == "ts" and found["recommended_preset"]:
+        # typescript-eslint の recommended は no-explicit-any と ban-ts-comment を含む
+        found["no-explicit-any"] = found["no-explicit-any"] or True
+        found["ban-ts-comment"] = found["ban-ts-comment"] or True
+    if lang == "ts" and found["type_checked_preset"]:
+        for r in ("no-unsafe-argument", "no-unsafe-assignment", "no-unsafe-return"):
+            found[r] = True
+    return {"lang": lang, "files": names[:20], "found": found}
+
+
 def my_email(repo):
     try:
         return git(repo, "config", "user.email").strip()
@@ -248,6 +376,10 @@ def cmd_triage(a):
     human_hits = [r["path"] for r in reviewed if r["human"]]
     depth, reasons = suggest_depth(len(reviewed), lines, kinds, human_hits, ruler)
     signals = weakening_signals(a.repo, rng)
+    guarantees = guarantee_signals(a.repo, rng)
+    strong = [g for g in guarantees if g["kind"] in ("type_widened", "escape_hatch", "validation_bypass")]
+    if strong and DEPTHS.index(depth) < DEPTHS.index("standard") <= DEPTHS.index(ruler.get("depth", {}).get("max", "deep")):
+        depth = "standard"; reasons.append(f"型や検証の守りを弱める兆候があるため、標準まで上げた（{len(strong)}件）")
     if signals and DEPTHS.index(depth) < DEPTHS.index("standard") <= DEPTHS.index(ruler.get("depth", {}).get("max", "deep")):
         depth = "standard"; reasons.append(f"守りを弱める兆候があるため、標準まで上げた（{len(signals)}件）")
     commits = git(a.repo, "log", "--format=%h %s", f"{a.base}..{a.head}").splitlines()
@@ -260,7 +392,8 @@ def cmd_triage(a):
            "commits": commits, "human_paths_hit": human_hits, "skipped_by_ruler": [r["path"] for r in rows if r["skip"]],
            "round": rnd, "over_round_max": rnd > ruler.get("round_max", 3),
            "suggested_depth": depth, "reasons": reasons,
-           "reader": reader, "reader_reason": reader_why, "weakening_signals": signals, "per_file": rows}
+           "reader": reader, "reader_reason": reader_why, "weakening_signals": signals,
+           "guarantee_signals": guarantees, "guard_config": guard_config(a.repo, a.head), "per_file": rows}
     print(json.dumps(out, ensure_ascii=False, indent=2))
 
 

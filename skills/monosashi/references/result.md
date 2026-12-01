@@ -15,7 +15,7 @@
 | 欄 | 決まり | 理由 |
 |---|---|---|
 | `change.purpose` / `change.summary` | 目的を1文、この変更がすることを1〜2文 | 本人以外の読み手に、前提を渡すため |
-| `findings[].kind` | behavior・spec_mismatch・security・duplicate・dependency_direction・consistency・naming・readability・operability など | 利用者の学びと照らすため |
+| `findings[].kind` | behavior・spec_mismatch・security・duplicate・dependency_direction・type_erosion・validation_bypass・consistency・naming・readability・operability など | 利用者の学びと照らすため |
 | `findings[].impact` | `must_fix` では必ず。利用者やチームに何が起きるかを、コードの名前を使わずに1文 | コードを知らない人にも止める理由が伝わるため |
 | `findings[].verified_by` | `must_fix` では必ず。読んで確かめた／動かして確かめた、と何を見たかを1行 | 確かめたことだけ言う（P2）を、読む人が確かめられるため |
 | `findings[].compat` | 本番に出ている物を変えるなら `released`、まだ出していないなら `unreleased`、分からないなら `unknown` | 後方互換を求めるかが、これで決まるため |

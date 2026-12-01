@@ -7,6 +7,7 @@
 次から lint・型・試験・hook・CI で止まるなら、機械の役。指摘でなく、ルール案にする。
 
 - 当たる例: `console.log` の消し忘れ（ESLint の `no-console`）、画面から db を読む（`no-restricted-imports`）、境目の値の試験が無い（試験を足す）、lockfile だけの更新（CI が通れば自動でマージ）
+- 当たる例: 型の後退と検証の抜け。今回の1件は指摘にし、次からは型を見る lint・`consistent-type-assertions`・Semgrep の taint ルールなどで止める案を出す（triage の `guard_config` に無い物だけ）
 - 当たらない例: 既存の関数と同じ処理を新しく書いた（機械では中身の同じさを見分けにくい。AI の役）
 
 ルール案に書くこと: 置き場所、そのまま貼れる中身、止められる範囲、誤って止める恐れ、試し方（`examples.hit` 止まる変更の例、`examples.safe` 止まってはいけない変更の例。あれば `examples.unrelated` 関係のない変更の例）。試し方があると、ルールを入れる前に、誤って止めないかを確かめられる。

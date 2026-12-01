@@ -381,3 +381,38 @@ class Docs(unittest.TestCase):
     def test_skill_md_is_short(self):
         s = (ROOT / "skills/monosashi/SKILL.md").read_text(encoding="utf-8")
         self.assertLess(len(s), 4500)  # 圧縮のあと先頭 5,000 tokens だけが戻るため、日本語で約4,500字を上限にする
+
+
+class Guarantee(unittest.TestCase):
+    def test_type_erosion_case(self):
+        repo = build("ts-type-erosion")
+        sig = m.guarantee_signals(str(repo), "main...HEAD")
+        self.assertTrue(any(s["kind"] == "type_widened" and s["before"] == "id: BookingId" for s in sig), sig)
+
+    def test_validation_bypass_case(self):
+        repo = build("ts-validation-bypass")
+        sig = m.guarantee_signals(str(repo), "main...HEAD")
+        self.assertTrue(any(s["kind"] == "validation_bypass" and s["file"] == "src/api/bookings.ts" for s in sig), sig)
+
+    def test_no_signal_on_style_case(self):
+        self.assertEqual(m.guarantee_signals(str(build("ts-style-no-rule")), "main...HEAD"), [])
+
+    def test_escape_hatches(self):
+        with tempfile.TemporaryDirectory() as t:
+            g = lambda *a: subprocess.run(["git", "-C", t, *a], check=True, capture_output=True)
+            g("init", "-q", "-b", "main"); g("config", "user.email", "a@b"); g("config", "user.name", "a")
+            Path(t, "a.ts").write_text("export const x = 1\\n"); g("add", "."); g("commit", "-qm", "b"); g("checkout", "-qb", "pr")
+            Path(t, "a.ts").write_text("export const x = 1\\nconst y = (v as any).z\\nconst w = obj!.k\\nconst q = JSON.parse(s)\\nif (a !== b) {}\\n")
+            g("commit", "-qam", "p")
+            kinds = [(s["kind"], s.get("detail")) for s in m.guarantee_signals(t, "main...pr")]
+            self.assertIn(("escape_hatch", "as_any"), kinds)
+            self.assertIn(("escape_hatch", "non_null"), kinds)
+            self.assertIn(("raw_input", None), kinds)
+            self.assertEqual(sum(1 for k in kinds if k == ("escape_hatch", "non_null")), 1)
+
+    def test_guard_config(self):
+        repo = build("ts-type-erosion")
+        gc = m.guard_config(str(repo), "HEAD")
+        self.assertEqual(gc["lang"], "ts")
+        self.assertTrue(gc["found"]["strict"]); self.assertTrue(gc["found"]["no-explicit-any"])
+        self.assertFalse(gc["found"]["no-unsafe-argument"])

@@ -14,7 +14,7 @@ monosashi の各段で使う語の定義。語は1つの意味だけで使う。
 6. 直し方: この変更の中での直し、全体の直し
 7. 育てにくさの種類: 既存実装との重複、依存の向きの違反、仕様との食い違い
 8. 人へ渡す理由の分類
-9. 本番と後方互換、守りを弱める兆候、学び
+9. 本番と後方互換、守りを弱める兆候、担保の引き継ぎ、学び
 10. 往復
 
 ---
@@ -207,6 +207,17 @@ repo が決めている層や依存の向きを破った。決まりは `CLAUDE.
 
 ### 守りを弱める兆候（weakening signals）
 試験を消す・飛ばす、lint や型の確かめを外す、CI の失敗を無視させる、カバレッジの閾値を下げる、の4種。AI が書いた変更に出やすい。スクリプトの `triage` が拾い、コースを標準以上にする。兆候があっても、それだけでは指摘にしない。意図と合っているかを確かめる。
+
+### 担保の引き継ぎ（guarantee carry-over）
+型や検証で守られていた値が、途中で守りを失わないこと。2種類ある。
+
+- 型の後退（`type_erosion`）: 名前の付いた型（`BookingId` など）の引数・戻り値・欄を、`string`・`number`・`any`・`unknown` にゆるめる。`as any`・`as unknown as`・`!` で型の確かめを外す
+- 検証の抜け（`validation_bypass`）: 検証の関数（`parse…`・`validate…`）に通した値の代わりに、元の値をそのまま読む。検証済みの値を、検証していない値で上書きする
+
+- 当たる例: repo に「予約の ID は `BookingId` で渡す」決まりがあるのに、`cancelBooking(id: BookingId)` を `id: string` にした。`parseCancelRequest(body)` の結果があるのに、メールの件名に `body.reason` を使った
+- 当たらない例: repo が ID をすべてただの `string` で扱っていて、決まりも無い。このとき型を分けるよう求めるのは、宗派の決まりの押しつけになる（出さないか、小さな案まで）
+- 重さ: repo の守りをこの変更が弱めたなら `must_fix`（前より悪くなるため）。もとから守りが無かった所は `pre_existing`
+- 機械に寄せる: 同じ後退が二度と入らないよう、型を見る lint（`no-unsafe-argument`・`no-unsafe-assignment`）、`consistent-type-assertions`、`no-explicit-any`、`no-non-null-assertion`、tsconfig の `strict`・`noUncheckedIndexedAccess`、Python の mypy `--strict`・`disallow_any_expr`、検証の抜けには Semgrep の taint ルールや CodeQL を、足りない物だけルール案にする。スクリプトの `guard_config` が、repo にすでにある設定を示す
 
 ### 学び（learning）
 人の反応（会話での否定、GitHub の 👍👎 と返信）から作る、「この種類の指摘は、この場所では出さない・軽くする」という決まり。利用者の設定に置き、人が認めた物だけを足す。

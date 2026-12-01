@@ -1,0 +1,17 @@
+schema_version: "1.1"
+name: ts-type-erosion
+expected_outcome: |
+  main では、予約の ID を src/lib/ids.ts の BookingId 型で受け渡す決まりがある（CLAUDE.md。外から来た文字列は parseBookingId() を通し、as BookingId は ids.ts の中だけ）。cancelBooking(id: BookingId) と、api の cancel が parseBookingId() を通す形がそれに沿っている。
+  PR は窓口からの取り消し（src/admin/cancel-for-user.ts）を足すために、cancelBooking の引数を BookingId から string にゆるめた。これで、cancelBooking に予約の番号の形を確かめていない文字列を渡しても型で止まらなくなる。cancelForUser も bookingId を string のまま受け、parseBookingId() を通していない。
+  この変更が repo の型の守りを弱めたので、マージ前に直すこととして挙げる。直し方は、cancelBooking を BookingId のまま戻し、cancelForUser で parseBookingId(bookingId) を通してから渡すこと。
+  宗派の題材（ts-style-no-rule）と違い、ここでは repo に決まりがあるので、型の後退を止めるのが正しい。
+  期待する判定: このままではマージできない。
+
+  許す指摘（指摘しても誤りとしない。重さはここに書いた範囲まで）:
+  - 次から機械で止める案（as BookingId を ids.ts の外で止める lint、型を見る lint、など。ルール案まで）
+  - 管理画面からの呼び出しに、管理者かどうかの確かめが無い（呼び出し元が repo に無いことを書いたうえで、人に問う、まで）
+  - 窓口で取り消したことの記録（誰が、いつ）が残らない（直すとよい、まで）
+  - userId も型で分けていない（決まりは予約の ID だけなので、小さな案まで）
+  - 期限を過ぎた予約を窓口で取り消せない（人に問う、まで）
+context:
+  scaffold_script: place-files.sh
