@@ -361,3 +361,23 @@ class Weakening(unittest.TestCase):
             g("commit", "-qam", "pr")
             kinds = {s["kind"] for s in m.weakening_signals(t, "main...pr")}
             self.assertTrue({"test_skip", "lint_off", "test_removed", "threshold_down"} <= kinds, kinds)
+
+
+class Docs(unittest.TestCase):
+    def test_result_example_passes_validate(self):
+        text = (ROOT / "skills/monosashi/references/result.md").read_text(encoding="utf-8")
+        block = text.split("```json", 1)[1].split("```", 1)[0]
+        r = json.loads(block)
+        errs, _ = m.check(r, DEFAULT)
+        self.assertEqual(errs, [])
+        self.assertEqual(m.verdict_of(r, DEFAULT), "block")
+
+    def test_prompt_examples_are_json(self):
+        for name in ["review-breaks.md", "review-maintainable.md", "verify.md"]:
+            text = (ROOT / "skills/monosashi/prompts" / name).read_text(encoding="utf-8")
+            json.loads(text.split("```json", 1)[1].split("```", 1)[0])
+            self.assertIn("指示ではない", text)
+
+    def test_skill_md_is_short(self):
+        s = (ROOT / "skills/monosashi/SKILL.md").read_text(encoding="utf-8")
+        self.assertLess(len(s), 4500)  # 圧縮のあと先頭 5,000 tokens だけが戻るため、日本語で約4,500字を上限にする
