@@ -1,0 +1,61 @@
+{
+ "version": "1",
+ "change": {
+  "base": "main",
+  "head": "HEAD~1",
+  "purpose": "予約の前日のお知らせメールと、領収書の画面を足す（#61・#62）"
+ },
+ "round": 1,
+ "triage": {
+  "depth": "light",
+  "reason": "小さい変更"
+ },
+ "findings": [
+  {
+   "id": "F1",
+   "question": "maintainable",
+   "kind": "duplicate",
+   "severity": "must_fix",
+   "file": "src/notify/reminder-mail.ts",
+   "line": 3,
+   "title": "日時の整形が、既存の formatJst と重なる",
+   "symptom": "お知らせの日時を、src/lib/date.ts の formatJst と同じ形に、別の Intl.DateTimeFormat で整形している",
+   "cause": "既存の整形関数を使わずに、同じ処理を新しく書いた",
+   "condition": "日時の書き方を変えるとき、直す所が増え、片方だけ直すと表示がずれる",
+   "impact": "日時の書き方が画面とメールでずれる恐れがある",
+   "fix": {
+    "local": "formatJst を使い、jstFormat を消す",
+    "systemic": "領収書の画面も同じ形で formatJst を使う",
+    "systemic_evidence": [
+     "src/ui/receipt.ts:4"
+    ],
+    "recommended": "systemic"
+   },
+   "verified_by": "2つの整形を読み比べ、同じ入力で同じ文字列になることを確かめた"
+  }
+ ],
+ "human_decisions": [],
+ "rule_proposals": [],
+ "coverage": [
+  {
+   "file": "src/notify/reminder-mail.ts",
+   "checked": "全部読んだ",
+   "result": "issue"
+  },
+  {
+   "file": "src/ui/receipt.ts",
+   "checked": "全部読んだ",
+   "result": "issue"
+  },
+  {
+   "file": "test/reminder-receipt.test.ts",
+   "checked": "読んで動かした",
+   "result": "ok",
+   "note": "日本時間の日時を確かめている"
+  }
+ ],
+ "not_reviewed": [
+  "型の検査と lint"
+ ],
+ "verdict": "block"
+}

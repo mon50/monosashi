@@ -1,0 +1,10 @@
+[
+ {
+  "overlay": "round1",
+  "message": "前日のお知らせメールと、領収書の画面を足す"
+ },
+ {
+  "overlay": "round2",
+  "message": "レビューの指摘を直す"
+ }
+]

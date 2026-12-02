@@ -84,6 +84,15 @@ def main():
         for rel in c.get("delete", []):
             (repo / rel).unlink()
         commit(repo, c.get("author", "Yui Kondo <yui@example.jp>"), c.get("date", f"2026-11-27T1{i}:{17 + i * 9}:00+09:00"), c["message"])
+    if (files / "previous-result.json").exists():
+        # 前回のレビューの結果を、monosashi が自動で見つける置き場所（題材の中の monosashi-home）に残す
+        home = dest / "monosashi-home"
+        tmp = dest / ".previous-result.json"
+        shutil.copy(files / "previous-result.json", tmp)
+        script = HERE.parent / "skills/monosashi/scripts/monosashi.py"
+        subprocess.run([sys.executable, str(script), "save", str(tmp), "--repo", str(repo)], check=True, capture_output=True,
+                       env=dict(os.environ, MONOSASHI_HOME=str(home)))
+        tmp.unlink()
     shutil.copy(files / "PR.md", dest / "PR.md")
     if (files / "extra").exists():
         shutil.copytree(files / "extra", dest, dirs_exist_ok=True)
