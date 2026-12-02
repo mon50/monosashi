@@ -74,10 +74,34 @@ def load_json(path):
 
 # ---------------------------------------------------------------- ruler
 
+def expand_preset(layer, ignored):
+    """型（物差しの値の組）を、その層の個別の値より先に当てる。"""
+    if not layer or "preset" not in layer:
+        return layer or {}
+    presets = load_json(ASSETS / "presets.json")
+    name = layer["preset"]
+    if name not in presets:
+        ignored.append({"key": "preset", "value": name, "why": "知らない型（" + "・".join(presets) + " のどれか）"})
+        base = {}
+    else:
+        base = copy.deepcopy(presets[name])
+    for k, v in layer.items():
+        if k == "preset":
+            continue
+        if k == "depth":
+            base.setdefault("depth", {}).update(v)
+        else:
+            base[k] = v
+    base["_preset"] = name
+    return base
+
+
 def merge_ruler(default, user, repo, call):
-    """後のものが勝つ。ただし repo が決めた block_on と human_paths は、call で減らせない。"""
+    """後のものが勝つ。ただし repo が決めた block_on と human_paths は、call で減らせない。型は各層の値より先に当てる。"""
     ruler = copy.deepcopy(default)
     ignored = []
+    user, repo, call = expand_preset(user, ignored), expand_preset(repo, ignored), expand_preset(call, ignored)
+    presets_used = [l.pop("_preset") for l in (user, repo, call) if "_preset" in l]
     for layer in (user or {}, repo or {}):
         for k, v in layer.items():
             if k == "depth":
@@ -102,6 +126,8 @@ def merge_ruler(default, user, repo, call):
         else:
             ruler[k] = copy.deepcopy(v)
     ruler["ignored"] = ignored
+    if presets_used:
+        ruler["preset"] = presets_used[-1]
     return ruler
 
 

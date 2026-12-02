@@ -107,6 +107,19 @@
       "type": "integer",
       "minimum": 1,
       "description": "手元の結果を、レビューしていない日数がこれを超えたら消す（既定 90）"
+    },
+    "preset": {
+      "enum": [
+        "standard",
+        "gate",
+        "audit",
+        "quick"
+      ],
+      "description": "型（物差しの値の組）。その層の個別の値が勝つ"
+    },
+    "proposals": {
+      "type": "boolean",
+      "description": "取り入れの提案（方針のルール案）を出すか"
     }
   }
 }

@@ -28,6 +28,7 @@ repo の設定と利用者の設定が食い違うときは repo を取る。チ
 | `released_ref` | 無し | 本番に出ている物と比べる先（例: `origin/production`）。無ければ、base から辿れる最後のリリースの tag を使う |
 | `release_tag_pattern` | 無し | リリースの tag の形（例: `v*`）。tag で比べるときに使う |
 | `runs_keep_days` | `90` | 手元の結果（`~/.config/monosashi/runs/`）を、レビューしていない日数がこれを超えたら消す。提案の記録（`history/`）は消さない |
+| `proposals` | `true` | 取り入れの提案（方針のルール案）を出すか |
 | `list_max` | `3` | 人向けの形に出す、前からある問題・見ていない範囲・材料の件数。残りは件数だけ書く |
 
 `depth` の既定:
@@ -35,6 +36,17 @@ repo の設定と利用者の設定が食い違うときは repo を取る。チ
 ```json
 { "min": "light", "max": "deep", "light_max_lines": 100, "light_max_files": 5, "deep_min_lines": 400, "deep_min_files": 20 }
 ```
+
+## 型（preset）
+
+よく使う値の組に名前を付けたもの（`assets/presets.json`）。どの層でも `"preset": "<名前>"` と書ける。型の値を先に当て、同じ層の個別の値が勝つ。repo が止めるとした重さと人が見る場所は、型でも減らせない。
+
+| 型 | 向く場面 | 値の組 |
+|---|---|---|
+| `standard` | ふだんの PR（既定） | 既定のまま |
+| `gate` | Bot の自動マージの前 | `nit_max: 0`、`forms: ["agent"]`、`proposals: false` |
+| `audit` | 大きな変更、公開の前 | `depth.min: deep`、`list_max: 10` |
+| `quick` | 手元でざっと見る | `depth.max: standard`、`nit_max: 2` |
 
 ## 学び（learnings）
 

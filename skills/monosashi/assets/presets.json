@@ -1,0 +1,6 @@
+{
+  "standard": {},
+  "gate": {"nit_max": 0, "forms": ["agent"], "proposals": false},
+  "audit": {"depth": {"min": "deep"}, "list_max": 10},
+  "quick": {"depth": {"max": "standard"}, "nit_max": 2}
+}

@@ -484,3 +484,22 @@ class Rounds(unittest.TestCase):
     def test_filter_posted(self):
         fs = [finding(id="F1", previous_id="F3"), finding(id="F2")]
         self.assertEqual(len(m.filter_posted(["c1", "c2"], fs, {"F3"})), 1)
+
+
+class Presets(unittest.TestCase):
+    def test_gate(self):
+        r = m.merge_ruler(DEFAULT, {}, {}, {"preset": "gate"})
+        self.assertEqual((r["nit_max"], r["forms"], r["proposals"], r["preset"]), (0, ["agent"], False, "gate"))
+
+    def test_layer_value_beats_preset(self):
+        r = m.merge_ruler(DEFAULT, {"preset": "quick", "nit_max": 4}, {}, {})
+        self.assertEqual((r["nit_max"], r["depth"]["max"]), (4, "standard"))
+
+    def test_preset_cannot_drop_repo_block(self):
+        r = m.merge_ruler(DEFAULT, {}, {"block_on": ["must_fix", "should_fix"]}, {"preset": "quick", "block_on": []})
+        self.assertEqual(r["block_on"], ["must_fix", "should_fix"])
+
+    def test_audit_and_unknown(self):
+        r = m.merge_ruler(DEFAULT, {}, {"preset": "audit"}, {"preset": "nope"})
+        self.assertEqual((r["depth"]["min"], r["list_max"]), ("deep", 10))
+        self.assertTrue(any(i["key"] == "preset" for i in r["ignored"]))
