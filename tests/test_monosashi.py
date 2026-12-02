@@ -503,3 +503,63 @@ class Presets(unittest.TestCase):
         r = m.merge_ruler(DEFAULT, {}, {"preset": "audit"}, {"preset": "nope"})
         self.assertEqual((r["depth"]["min"], r["list_max"]), ("deep", 10))
         self.assertTrue(any(i["key"] == "preset" for i in r["ignored"]))
+
+
+class Policies(unittest.TestCase):
+    def test_merge_policies(self):
+        user = {"policies": {"enable": ["boundaries"], "decline": ["no-excuse-comments"]}}
+        repo = {"policies": {"enable": ["restricted-api"], "decline": ["boundaries"]}}
+        r = m.merge_ruler(DEFAULT, user, repo, {})
+        self.assertEqual(r["policies"]["enable"], ["restricted-api"])
+        self.assertEqual(r["policies"]["decline"], ["boundaries", "no-excuse-comments"])
+        self.assertIn("policies", user)  # 渡した dict を変えない
+
+    def _repo_with(self, files):
+        t = tempfile.mkdtemp()
+        g = lambda *a: subprocess.run(["git", "-C", t, *a], check=True, capture_output=True)
+        g("init", "-q", "-b", "main"); g("config", "user.email", "a@b"); g("config", "user.name", "a")
+        for k, v in files.items():
+            Path(t, k).parent.mkdir(parents=True, exist_ok=True); Path(t, k).write_text(v)
+        g("add", "."); g("commit", "-qm", "b")
+        return t
+
+    def test_detect_from_base(self):
+        t = self._repo_with({"eslint.config.js": "rules: {'no-restricted-imports': ['error']}", "src/a.ts": "x"})
+        sig = {x["id"]: x for x in m.policy_signals(t, "main", DEFAULT)}
+        self.assertEqual(sig["restricted-api"]["state"], "detected")
+        self.assertFalse(sig["restricted-api"]["proposable"])
+        self.assertEqual(sig["boundaries"]["state"], "unknown")
+        self.assertTrue(sig["boundaries"]["proposable"])
+
+    def test_pr_side_config_does_not_change_state(self):
+        t = self._repo_with({"src/a.ts": "x"})
+        g = lambda *a: subprocess.run(["git", "-C", t, *a], check=True, capture_output=True)
+        g("checkout", "-qb", "pr"); Path(t, ".dependency-cruiser.cjs").write_text("module.exports={}"); g("add", "."); g("commit", "-qm", "p")
+        sig = {x["id"]: x for x in m.policy_signals(t, "main", DEFAULT)}
+        self.assertEqual(sig["boundaries"]["state"], "unknown")
+
+    def test_interval_and_decline(self):
+        t = self._repo_with({"src/a.ts": "x"})
+        hist = {"reviews": 7, "proposals": [{"policy": "boundaries", "review_no": 4}]}
+        ruler = dict(DEFAULT, policies={"enable": [], "decline": ["restricted-api"]})
+        sig = {x["id"]: x for x in m.policy_signals(t, "main", ruler, hist)}
+        self.assertFalse(sig["boundaries"]["proposable"]); self.assertTrue(sig["boundaries"]["recent_proposal"])
+        self.assertEqual(sig["restricted-api"]["state"], "declined")
+        hist["reviews"] = 9
+        self.assertTrue({x["id"]: x for x in m.policy_signals(t, "main", ruler, hist)}["boundaries"]["proposable"])
+
+    def test_validate_proposals(self):
+        tri = {"policy_signals": [{"id": "boundaries", "state": "unknown", "proposable": True},
+                                  {"id": "restricted-api", "state": "detected", "proposable": False}]}
+        base = {"id": "R1", "place": "eslint.config.js", "content": "x", "covers": "y", "examples": {"hit": "a", "safe": "b"}}
+        ok = dict(base, policy="boundaries", diff_loc="src/ui/a.ts:1")
+        self.assertEqual(m.check_policy_proposals(result(rule_proposals=[ok]), DEFAULT, tri), [])
+        self.assertTrue(m.check_policy_proposals(result(rule_proposals=[dict(base, policy="boundaries")]), DEFAULT, tri))
+        self.assertTrue(m.check_policy_proposals(result(rule_proposals=[dict(ok, policy="restricted-api")]), DEFAULT, tri))
+        self.assertTrue(m.check_policy_proposals(result(rule_proposals=[ok, dict(ok, id="R2")]), DEFAULT, tri))
+        self.assertTrue(m.check_policy_proposals(result(rule_proposals=[ok]), dict(DEFAULT, proposals=False), tri))
+
+    def test_agent_form_hides_proposals(self):
+        r = result(verdict="block", findings=[finding()], rule_proposals=[{"id": "R1", "place": "x", "content": "x", "covers": "y", "policy": "boundaries", "diff_loc": "a.ts:1"}])
+        self.assertEqual(m.render_agent(r)["rule_proposals"], [])
+        self.assertIn("取り入れの提案（boundaries）", m.render_human(r))

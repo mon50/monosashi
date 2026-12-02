@@ -376,6 +376,24 @@
                 "type": "string"
               }
             }
+          },
+          "policy": {
+            "type": "string",
+            "description": "取り入れの提案のときだけ。方針の id（assets/policies.json）"
+          },
+          "diff_loc": {
+            "type": "string",
+            "description": "取り入れの提案のときは必ず。今回の差分で効いたはずの file:line"
+          },
+          "layer": {
+            "enum": [
+              "design",
+              "lint_type",
+              "test",
+              "prose",
+              "human"
+            ],
+            "description": "置き場所の層。上から出す"
           }
         }
       }

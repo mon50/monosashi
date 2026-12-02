@@ -21,6 +21,7 @@
 | `findings[].compat` | 本番に出ている物を変えるなら `released`、まだ出していないなら `unreleased`、分からないなら `unknown` | 後方互換を求めるかが、これで決まるため |
 | `human_decisions[].blocking` | `true` は3つの場合だけ（この変更自身が決めた率・金額・期限・文言・方針が方針どおりか分からない／人が見ると決めた場所に触れた・往復が収束しない／目的の振る舞いそのものが正しいか決められない） | 待つ問いが多いと、マージしてよい変更まで止まるため |
 | `human_decisions[].material` | 待つ問いでは必ず。`file:line` や仕様の箇所 | 人が答えるための材料が要るため |
+| `rule_proposals[].policy` / `diff_loc` | 取り入れの提案のときだけ。方針の id と、今回の差分で効いたはずの `file:line`。1回に1件まで（`references/policies.md`） | 差分に根拠の無い提案はノイズになるため |
 | `rule_proposals[].examples` | `hit`（止まる変更の例）と `safe`（止まってはいけない変更の例） | ルールを入れる前に、誤って止めないかを試せるため |
 | `coverage` | 変えたファイルをすべて（2回目以降も PR 全体）。確かめたこと、結果（`issue`・`ok`・`partial`・`skipped`・`carried` 前回見て今回の変更なし）、`issue` 以外は理由（`note`）。標準とフルでは、索引の呼び出し元のうち見た数（`callers_seen`） | 網羅したかを、読む人が確かめられるため |
 | `checked_aspects` / `unchecked_aspects` | 確かめた観点と、確かめていない観点（仕様との一致、境目の値、失敗したとき、同時に届いたとき、権限など） | 同上 |

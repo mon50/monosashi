@@ -100,8 +100,18 @@ def merge_ruler(default, user, repo, call):
     """後のものが勝つ。ただし repo が決めた block_on と human_paths は、call で減らせない。型は各層の値より先に当てる。"""
     ruler = copy.deepcopy(default)
     ignored = []
-    user, repo, call = expand_preset(user, ignored), expand_preset(repo, ignored), expand_preset(call, ignored)
+    user, repo, call = (expand_preset(copy.deepcopy(x) if x else {}, ignored) for x in (user, repo, call))
     presets_used = [l.pop("_preset") for l in (user, repo, call) if "_preset" in l]
+    pol = {"enable": [], "decline": []}
+    for layer in (user, repo):
+        lp = layer.pop("policies", None) or {}
+        if layer is repo and "enable" in lp:
+            pol["enable"] = list(lp["enable"])
+        elif lp.get("enable") and not pol["enable"]:
+            pol["enable"] = list(lp["enable"])
+        pol["decline"] = sorted(set(pol["decline"]) | set(lp.get("decline", [])))
+    cp = call.pop("policies", None) or {}
+    pol["decline"] = sorted(set(pol["decline"]) | set(cp.get("decline", [])))
     for layer in (user or {}, repo or {}):
         for k, v in layer.items():
             if k == "depth":
@@ -125,6 +135,7 @@ def merge_ruler(default, user, repo, call):
             ruler["depth"].update(v)
         else:
             ruler[k] = copy.deepcopy(v)
+    ruler["policies"] = pol
     ruler["ignored"] = ignored
     if presets_used:
         ruler["preset"] = presets_used[-1]
@@ -372,6 +383,51 @@ def guard_config(repo, head):
     return {"lang": lang, "files": names[:20], "found": found}
 
 
+def load_policies():
+    return load_json(ASSETS / "policies.json").get("policies", [])
+
+
+def policy_signals(repo, base, ruler, history=None):
+    """方針ごとの状態を base から見分ける。明示（設定）・断った・見分けた・分からない。判定には明示だけが効く。"""
+    try:
+        files = git(repo, "ls-tree", "-r", "--name-only", base).splitlines()
+    except RuntimeError:
+        files = []
+    cache = {}
+
+    def text(f):
+        if f not in cache:
+            try:
+                cache[f] = git(repo, "show", f"{base}:{f}")
+            except RuntimeError:
+                cache[f] = ""
+        return cache[f]
+
+    pol = ruler.get("policies") or {}
+    hist = history or {}
+    reviews = int(hist.get("reviews", 0))
+    out = []
+    for pdef in load_policies():
+        pid = pdef["id"]
+        if pid in pol.get("decline", []):
+            state, why = "declined", "物差しで断っている"
+        elif pid in pol.get("enable", []):
+            state, why = "explicit", "物差しで採っている"
+        else:
+            state, why = "unknown", ""
+            for sig in pdef["signals"]:
+                hits = [f for f in files if any(fnmatch.fnmatch(f.rsplit("/", 1)[-1], g) for g in sig["files"])]
+                if hits and (not sig["contains"] or any(c in text(f) for f in hits for c in sig["contains"])):
+                    state, why = "detected", "base の " + hits[0] + " に手がかりがある"
+                    break
+        last = max([x.get("review_no", 0) for x in hist.get("proposals", []) if x.get("policy") == pid] or [None], key=lambda v: v or 0)
+        recent = last is not None and reviews - last < 5
+        proposable = state == "unknown" and ruler.get("proposals", True) and not recent
+        out.append({"id": pid, "name": pdef["name"], "state": state, "why": why, "proposable": proposable,
+                    "first_step": pdef["first_step"], "recent_proposal": recent})
+    return out
+
+
 def my_email(repo):
     try:
         return git(repo, "config", "user.email").strip()
@@ -483,6 +539,14 @@ def numstat_rows(repo, rng, ruler):
     return rows
 
 
+def load_history(repo):
+    try:
+        hp = HOME / "history" / (repo_key(repo) + ".json")
+    except RuntimeError:
+        return {}
+    return load_json(hp) if hp.exists() else {}
+
+
 def cmd_triage(a):
     ruler = load_json(a.ruler) if a.ruler else load_json(ASSETS / "config.default.json")
     rng = f"{a.base}...{a.head}"
@@ -530,7 +594,8 @@ def cmd_triage(a):
            "round": rnd, "over_round_max": rnd > ruler.get("round_max", 3),
            "suggested_depth": depth, "reasons": reasons,
            "reader": reader, "reader_reason": reader_why, "weakening_signals": signals,
-           "guarantee_signals": guarantees, "guard_config": guard_config(a.repo, a.head), "per_file": rows,
+           "guarantee_signals": guarantees, "guard_config": guard_config(a.repo, a.base),
+           "policy_signals": policy_signals(a.repo, a.base, ruler, load_history(a.repo)), "per_file": rows,
            "previous": None if not prev else {
                "source": prev_src, "round": prev.get("round", 1), "head": prev.get("head"),
                "findings": prev.get("findings", []),
@@ -736,6 +801,7 @@ def check(result, ruler, triage=None):
     errs += check_previous(result, triage)
     if triage and triage.get("over_round_max") and not any(h.get("reason_kind") == "not_converging" for h in result["human_decisions"]):
         errs.append("往復の上限を超えています。個々の指摘をやめ、「やり方を考え直す」を not_converging の項目として1つ返してください")
+    errs += check_policy_proposals(result, ruler, triage)
     for r in result["rule_proposals"]:
         ex = r.get("examples") or {}
         if not ex.get("hit") or not ex.get("safe"):
@@ -744,6 +810,29 @@ def check(result, ruler, triage=None):
         errs.append("reader は author・reviewer・outsider のどれか")
     errs += check_text(result)
     return errs, warns
+
+
+def check_policy_proposals(result, ruler, triage):
+    """取り入れの提案は、差分で効いた場所つきで1件まで。断った方針、採っている方針、間を空けている方針は出さない。"""
+    errs = []
+    props = [r for r in result.get("rule_proposals", []) if r.get("policy")]
+    if not props:
+        return errs
+    if not ruler.get("proposals", True):
+        errs.append("この物差し（型）では、取り入れの提案（policy つきのルール案）を出しません")
+    if len(props) > 1:
+        errs.append(f"取り入れの提案は1回に1件までです（{len(props)}件ある）")
+    sig = {x["id"]: x for x in (triage or {}).get("policy_signals", [])}
+    for r in props:
+        if not r.get("diff_loc"):
+            errs.append(f"{r.get('id')}: 取り入れの提案には diff_loc（今回の差分で効いたはずの file:line）を書いてください")
+        s = sig.get(r["policy"])
+        if sig and not s:
+            errs.append(f"{r.get('id')}: 知らない方針です（{r['policy']}）")
+        elif s and not s["proposable"]:
+            why = {"declined": "断られている", "explicit": "もう採っている", "detected": "もう採っているように見える"}.get(s["state"], "前の提案から5回たっていない")
+            errs.append(f"{r.get('id')}: この方針は提案しません（{why}）")
+    return errs
 
 
 def check_previous(result, triage):
@@ -1133,7 +1222,10 @@ def render_human(result, reader=None):
         out += [f"### 次から自動のチェック（lint・テストなど）で止める案（{len(rules) + hidden_rule}件）", ""]
         for r in rules:
             i += 1
-            out.append(f"- {i}. {r['covers']}（置き場所: {r['place']}）")
+            tag = f"取り入れの提案（{r['policy']}）: " if r.get("policy") else ""
+            out.append(f"- {i}. {tag}{r['covers']}（置き場所: {r['place']}）")
+            if r.get("diff_loc"):
+                out.append(f"  - 今回の差分で効いた場所: {loc(result, *split_loc(r['diff_loc']))}")
             body = r["content"].split("\n")
             if len(body) <= 8:
                 out += ["", "  ```"] + ["  " + x for x in body] + ["  ```", ""]
@@ -1191,7 +1283,7 @@ def render_agent(result):
                            for h in result["human_decisions"] if h.get("blocking")],
         "ask_human": [{"id": h["id"], "question": h["question"], "agent_action": "ask_without_waiting"}
                       for h in result["human_decisions"] if not h.get("blocking")],
-        "rule_proposals": result["rule_proposals"],
+        "rule_proposals": [r for r in result["rule_proposals"] if not r.get("policy")],
         "pre_existing": result.get("pre_existing", []),
         "coverage": result.get("coverage", []),
         "suppressed": result.get("suppressed", []),
@@ -1384,11 +1476,13 @@ def cmd_save(a):
     path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     hp = HOME / "history" / (repo_key(a.repo) + ".json")
     hist = load_json(hp) if hp.exists() else {"version": "1", "proposals": []}
+    hist["reviews"] = int(hist.get("reviews", 0)) + 1
     import datetime
     for r in result.get("rule_proposals", []):
         if r.get("policy"):
             hist["proposals"].append({"policy": r["policy"], "date": datetime.date.today().isoformat(),
-                                      "branch": path.stem, "round": result.get("round", 1), "rule": r.get("id")})
+                                      "branch": path.stem, "round": result.get("round", 1), "rule": r.get("id"),
+                                      "review_no": hist["reviews"]})
     hp.parent.mkdir(parents=True, exist_ok=True)
     hp.write_text(json.dumps(hist, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     ruler = result.get("ruler") or {}

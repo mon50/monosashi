@@ -1,0 +1,38 @@
+{
+  "version": "1",
+  "policies": [
+    {
+      "id": "restricted-api",
+      "name": "危ない API は入口だけ許す",
+      "summary": "扱いの難しい API や、層をまたぐ import を lint で禁じ、決まった入口だけで使う",
+      "signals": [
+        {"files": ["eslint.config.*", ".eslintrc*"], "contains": ["no-restricted-imports", "no-restricted-syntax"]},
+        {"files": ["pyproject.toml", "ruff.toml", ".ruff.toml"], "contains": ["TID251", "banned-api"]}
+      ],
+      "first_step": "今回の差分で誤用した API か import を、no-restricted-imports（Python は ruff の TID251）で禁じ、エラーの文に代わりの入口を書く",
+      "source": "SpaceXSI の講演（2026-11、useEffect を lint で禁じた）。効き目の数値は各社の自己申告"
+    },
+    {
+      "id": "boundaries",
+      "name": "境界は機械で守る",
+      "summary": "層やプロセスの境界を、ディレクトリと依存の lint で守る",
+      "signals": [
+        {"files": [".dependency-cruiser.*"], "contains": []},
+        {"files": ["package.json", "eslint.config.*", ".eslintrc*"], "contains": ["eslint-plugin-boundaries", "dependency-cruiser", "eslint-plugin-import/no-restricted-paths", "import/no-restricted-paths"]},
+        {"files": [".importlinter", "setup.cfg", "pyproject.toml"], "contains": ["importlinter"]}
+      ],
+      "first_step": "今回破った層の決まりを、import/no-restricted-paths か dependency-cruiser の禁止として書く（CLAUDE.md や REVIEW.md の文から機械の決まりへ移す）",
+      "source": "SpaceXSI の講演（2026-11、main と renderer の import を依存の lint で禁じた）。Claude Code チームの REVIEW.md の勧め"
+    },
+    {
+      "id": "no-excuse-comments",
+      "name": "言い訳のコメントを残さない",
+      "summary": "回避策を正当化するコメントや、説明の無い無効化コメントを残さず、制約を型や lint に移す",
+      "signals": [
+        {"files": ["eslint.config.*", ".eslintrc*"], "contains": ["allow-with-description", "eslint-comments/require-description", "@eslint-community/eslint-comments"]}
+      ],
+      "first_step": "@typescript-eslint/ban-ts-comment を allow-with-description にし、eslint-comments/require-description を足す。今回のコメントが隠す制約を、型か lint にする案を添える",
+      "source": "SpaceXSI の講演（2026-11、正当化コメントつきの回避策が5週間で1個から183個に増えた）"
+    }
+  ]
+}
