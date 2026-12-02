@@ -401,6 +401,32 @@
           "items": {
             "type": "string"
           }
+        },
+        "systemic": {
+          "type": "array",
+          "description": "前回の同じ原因の場所を、すべて直った・残っているに分ける",
+          "items": {
+            "type": "object",
+            "required": [
+              "finding",
+              "loc",
+              "status"
+            ],
+            "properties": {
+              "finding": {
+                "type": "string"
+              },
+              "loc": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "fixed",
+                  "remaining"
+                ]
+              }
+            }
+          }
         }
       }
     },
@@ -452,7 +478,8 @@
               "issue",
               "ok",
               "partial",
-              "skipped"
+              "skipped",
+              "carried"
             ]
           },
           "note": {
@@ -497,6 +524,10 @@
       "items": {
         "type": "object"
       }
+    },
+    "overview": {
+      "type": "string",
+      "description": "2回目以降は必ず。PR 全体が目的にまだ合っているか、直し方が場当たりでないかを1〜3行（200字以内）"
     }
   }
 }

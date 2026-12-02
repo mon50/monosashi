@@ -102,6 +102,11 @@
     "release_tag_pattern": {
       "type": "string",
       "description": "リリースの tag の形（例: v*）"
+    },
+    "runs_keep_days": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "手元の結果を、レビューしていない日数がこれを超えたら消す（既定 90）"
     }
   }
 }

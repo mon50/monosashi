@@ -27,6 +27,7 @@ repo の設定と利用者の設定が食い違うときは repo を取る。チ
 | `reader` | `"auto"` | 人向けの形の読み手。`author`・`reviewer`・`outsider`。`auto` は、範囲の commit がすべて呼んだ人のものなら `author`、ほかは `reviewer` |
 | `released_ref` | 無し | 本番に出ている物と比べる先（例: `origin/production`）。無ければ、base から辿れる最後のリリースの tag を使う |
 | `release_tag_pattern` | 無し | リリースの tag の形（例: `v*`）。tag で比べるときに使う |
+| `runs_keep_days` | `90` | 手元の結果（`~/.config/monosashi/runs/`）を、レビューしていない日数がこれを超えたら消す。提案の記録（`history/`）は消さない |
 | `list_max` | `3` | 人向けの形に出す、前からある問題・見ていない範囲・材料の件数。残りは件数だけ書く |
 
 `depth` の既定:

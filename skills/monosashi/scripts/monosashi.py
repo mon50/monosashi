@@ -7,6 +7,7 @@
   index     変えた関数・型の呼び出し元、試験、同じ名前の定義を repo 全体から集め、本番に出ているかを見る
   render    結果を human・agent・github の形に描き分ける
   learn     人の反応から学びの案を作る（github）、人が決めた学びを足す（add）、一覧（list）
+  save      結果を手元に残す（次の回の triage が自動で読む）。提案の記録も残す
   post      github の形を PR に投稿する（--yes を付けたときだけ。付けなければ中身を表示する）
 
 どのコマンドも結果を標準出力に JSON か Markdown で出し、診断は標準エラーに出す。
@@ -30,11 +31,11 @@ READERS = ["author", "reviewer", "outsider"]
 LIMITS = {"title": 30, "symptom": 200, "cause": 200, "condition": 160, "impact": 120, "fix.local": 300,
           "fix.systemic": 300, "verified_by": 100, "question": 100, "reason": 160, "covers": 80,
           "change.purpose": 120, "change.summary": 160, "pre_existing": 100, "not_reviewed": 60, "triage.reason": 80,
-          "coverage.checked": 80, "coverage.note": 100, "pass_reasons": 150, "aspect": 40}
+          "coverage.checked": 80, "coverage.note": 100, "pass_reasons": 150, "aspect": 40, "overview": 200}
 COMPAT = {"released": "本番に出ている物を変える。古い呼び出し元やデータが残る前提で直す",
           "unreleased": "まだ本番に出していない物。後方互換のための層は要らない",
           "unknown": "本番に出ているか分からない（tag も本番の branch も無い）"}
-COVER = {"issue": "指摘あり", "ok": "問題なし", "partial": "一部だけ見た", "skipped": "見ていない"}
+COVER = {"carried": "前回見た。今回の変更なし","issue": "指摘あり", "ok": "問題なし", "partial": "一部だけ見た", "skipped": "見ていない"}
 HASH = re.compile(r"(?<![0-9A-Za-z#])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z])")
 SEV = {"must_fix": ("🔴", "マージ前に直す"), "should_fix": ("🟡", "直すとよい"), "nit": ("⚪", "小さな改善")}
 VERDICT_JA = {"block": "このままではマージできない", "needs_human": "人が決めるまで待つ", "pass": "マージしてよい"}
@@ -43,7 +44,10 @@ REASON_JA = {
     "cannot_verify": "確かめる手段がない", "missing_material": "材料が足りない", "split_evidence": "証拠が割れる",
     "human_required_path": "人が見ると決めた場所", "not_converging": "往復が収束しない",
 }
-LEARNINGS = os.path.expanduser("~/.config/monosashi/learnings.json")
+HOME = Path(os.environ.get("MONOSASHI_HOME") or os.path.expanduser("~/.config/monosashi"))
+LEARNINGS = str(HOME / "learnings.json")
+RUNMARK = re.compile(r"<!-- monosashi:run (\{.*?\}) -->", re.S)
+RUNS_KEEP_DAYS = 90
 LOCKFILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock", "Cargo.lock", "Gemfile.lock", "composer.lock", "go.sum"}
 
 
@@ -358,6 +362,101 @@ def guess_reader(setting, authors, me):
     return "reviewer", "commit に呼んだ人以外のものがある" if me else "呼んだ人が分からない"
 
 
+def repo_key(repo):
+    """結果を置く repo の名前。origin があれば owner__name、無ければフォルダ名と最初の commit。"""
+    try:
+        url = git(repo, "remote", "get-url", "origin").strip()
+        m = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", url)
+        if m:
+            return m.group(1).replace("/", "__")
+    except RuntimeError:
+        pass
+    root = git(repo, "rev-list", "--max-parents=0", "HEAD").split()[0][:12]
+    name = Path(git(repo, "rev-parse", "--show-toplevel").strip()).name
+    return f"{name}-{root}"
+
+
+def branch_of(repo, head="HEAD"):
+    name = git(repo, "rev-parse", "--abbrev-ref", head).strip()
+    if name == "HEAD":
+        name = git(repo, "rev-parse", head).strip()[:12]
+    return name
+
+
+def run_path(repo, branch):
+    return HOME / "runs" / repo_key(repo) / (branch.replace("/", "__") + ".json")
+
+
+def compact_run(result):
+    """次の回に要る物だけ。PR の印にも、この形で残す。"""
+    return {"round": result.get("round", 1),
+            "head": result["change"].get("head_sha") or result["change"].get("head"),
+            "findings": [{"id": f["id"], "title": f.get("title"), "file": f.get("file"), "line": f.get("line"),
+                          "severity": f.get("severity"), "systemic_evidence": f.get("fix", {}).get("systemic_evidence", [])}
+                         for f in result.get("findings", [])]}
+
+
+def previous_from_github(pr):
+    """owner/name#12 の PR から、monosashi が残した最後の印を読む。"""
+    m = re.match(r"^([\w.-]+/[\w.-]+)#(\d+)$", pr or "")
+    if not m:
+        return None
+    slug, num = m.group(1), m.group(2)
+    bodies = []
+    for path in (f"repos/{slug}/issues/{num}/comments?per_page=100", f"repos/{slug}/pulls/{num}/reviews?per_page=100"):
+        r = subprocess.run(["gh", "api", path], capture_output=True, text=True)
+        if r.returncode == 0:
+            try:
+                bodies += [x.get("body") or "" for x in json.loads(r.stdout)]
+            except json.JSONDecodeError:
+                pass
+    found = None
+    for b in bodies:
+        for mm in RUNMARK.finditer(b):
+            try:
+                found = json.loads(mm.group(1))
+            except json.JSONDecodeError:
+                continue
+    return found
+
+
+def find_previous(repo, head, explicit=None, pr=None):
+    """前回の結果を探す。指定 → PR の印 → 手元、の順。見つからなければ1回目。"""
+    if explicit:
+        r = load_json(explicit)
+        return (compact_run(r) if "change" in r else r), f"指定: {explicit}"
+    if pr:
+        g = previous_from_github(pr)
+        if g:
+            return g, f"GitHub の PR（{pr}）"
+    try:
+        path = run_path(repo, branch_of(repo, head))
+    except RuntimeError:
+        return None, None
+    if path.exists():
+        r = load_json(path)
+        return (compact_run(r) if "change" in r else r), str(path)
+    return None, None
+
+
+def is_ancestor(repo, a, b):
+    r = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", a, b], capture_output=True)
+    return r.returncode == 0
+
+
+def numstat_rows(repo, rng, ruler):
+    rows = []
+    for line in git(repo, "diff", "--numstat", rng).splitlines():
+        add, dele, path = line.split("\t", 2)
+        if " => " in path:
+            path = path.split(" => ")[-1].strip("{}")
+        n = (0 if add == "-" else int(add)) + (0 if dele == "-" else int(dele))
+        rows.append({"path": path, "lines": n, "kind": classify(path),
+                     "skip": bool(matches(path, ruler.get("skip_paths", []))),
+                     "human": matches(path, ruler.get("human_paths", []))})
+    return rows
+
+
 def cmd_triage(a):
     ruler = load_json(a.ruler) if a.ruler else load_json(ASSETS / "config.default.json")
     rng = f"{a.base}...{a.head}"
@@ -385,15 +484,32 @@ def cmd_triage(a):
     commits = git(a.repo, "log", "--format=%h %s", f"{a.base}..{a.head}").splitlines()
     authors = set(git(a.repo, "log", "--format=%ae", f"{a.base}..{a.head}").split())
     rnd = 1
-    if a.previous:
-        rnd = int(load_json(a.previous).get("round", 1)) + 1
+    prev, prev_src = find_previous(a.repo, a.head, a.previous, a.pr)
+    since = None
+    if prev:
+        rnd = int(prev.get("round", 1)) + 1
+        ph = prev.get("head")
+        if ph and is_ancestor(a.repo, ph, a.head):
+            srows = [r for r in numstat_rows(a.repo, f"{ph}...{a.head}", ruler) if not r["skip"]]
+            since = {"range": f"{ph}...{a.head}", "files": len(srows), "lines": sum(r["lines"] for r in srows), "per_file": srows}
+            # 2回目以降は、前回からの差分の大きさでコースを選び直す（PR 全体の目的・網羅・同じ原因の場所は毎回見る）
+            sdepth, sreasons = suggest_depth(len(srows), since["lines"], {r["kind"] for r in srows},
+                                             [r["path"] for r in srows if r["human"]], ruler)
+            if DEPTHS.index(sdepth) < DEPTHS.index(depth):
+                reasons.append(f"前回からの差分は {since['lines']}行・{since['files']}ファイルなので、{DEPTH_JA[sdepth]}にした")
+                depth = sdepth
     reader, reader_why = guess_reader(ruler.get("reader", "auto"), authors, a.me or my_email(a.repo))
     out = {"range": rng, "files": len(reviewed), "lines": lines, "kinds": sorted(kinds),
            "commits": commits, "human_paths_hit": human_hits, "skipped_by_ruler": [r["path"] for r in rows if r["skip"]],
            "round": rnd, "over_round_max": rnd > ruler.get("round_max", 3),
            "suggested_depth": depth, "reasons": reasons,
            "reader": reader, "reader_reason": reader_why, "weakening_signals": signals,
-           "guarantee_signals": guarantees, "guard_config": guard_config(a.repo, a.head), "per_file": rows}
+           "guarantee_signals": guarantees, "guard_config": guard_config(a.repo, a.head), "per_file": rows,
+           "previous": None if not prev else {
+               "source": prev_src, "round": prev.get("round", 1), "head": prev.get("head"),
+               "findings": prev.get("findings", []),
+               "systemic": [{"finding": f["id"], "loc": e} for f in prev.get("findings", []) for e in (f.get("systemic_evidence") or [])]},
+           "since_previous": since}
     print(json.dumps(out, ensure_ascii=False, indent=2))
 
 
@@ -591,6 +707,7 @@ def check(result, ruler, triage=None):
         errs.append("人が見ると決めた場所に触れたのに、その理由で人に渡す項目がありません: " + ", ".join(triage["human_paths_hit"]))
     errs += check_course(result["triage"], triage)
     errs += check_coverage(result, ruler, triage)
+    errs += check_previous(result, triage)
     if triage and triage.get("over_round_max") and not any(h.get("reason_kind") == "not_converging" for h in result["human_decisions"]):
         errs.append("往復の上限を超えています。個々の指摘をやめ、「やり方を考え直す」を not_converging の項目として1つ返してください")
     for r in result["rule_proposals"]:
@@ -601,6 +718,31 @@ def check(result, ruler, triage=None):
         errs.append("reader は author・reviewer・outsider のどれか")
     errs += check_text(result)
     return errs, warns
+
+
+def check_previous(result, triage):
+    """前回の指摘と、同じ原因の場所を、すべて「直った／残っている」に振り分けたか。2回目以降は全体の見立てを書いたか。"""
+    errs = []
+    prev = (triage or {}).get("previous")
+    if not prev:
+        return errs
+    if not result.get("overview"):
+        errs.append("2回目以降のレビューです。overview（PR 全体が目的にまだ合っているか、直し方が場当たりでないかの見立て）を1〜3行で書いてください")
+    ids = {f["id"] for f in prev.get("findings", [])}
+    pv = result.get("previous") or {}
+    res, car = set(pv.get("resolved", [])), set(pv.get("carried_over", []))
+    unknown = sorted((res | car) - ids)
+    if unknown:
+        errs.append("previous に、前回の結果に無い番号があります: " + ", ".join(unknown))
+    need = {f["id"] for f in prev.get("findings", []) if f.get("severity") in ("must_fix", "should_fix")}
+    missing = sorted(need - res - car)
+    if missing:
+        errs.append("前回の指摘を、resolved（直った）か carried_over（残っている）に入れてください: " + ", ".join(missing))
+    got = {(x.get("finding"), x.get("loc")) for x in pv.get("systemic", []) if x.get("status") in ("fixed", "remaining")}
+    lack = [f"{x['finding']} の {x['loc']}" for x in prev.get("systemic", []) if (x["finding"], x["loc"]) not in got]
+    if lack:
+        errs.append("前回の同じ原因の場所を、previous.systemic に status（fixed か remaining）つきで書いてください。言われた所だけ直していないかを確かめるため: " + "、".join(lack))
+    return errs
 
 
 def check_course(t, triage):
@@ -632,7 +774,7 @@ def check_coverage(result, ruler, triage):
         if not c.get("file") or not c.get("checked"):
             errs.append(f"coverage[{i}] に file と checked（確かめたこと）を書いてください")
         if c.get("result") not in COVER:
-            errs.append(f"coverage[{i}]: result は issue・ok・partial・skipped のどれか")
+            errs.append(f"coverage[{i}]: result は issue・ok・partial・skipped・carried のどれか")
         elif c["result"] != "issue" and not c.get("note"):
             errs.append(f"coverage[{i}]（{c.get('file')}）: {COVER[c['result']]}なら、note にその理由を書いてください")
     if triage and triage.get("per_file"):
@@ -662,6 +804,7 @@ def text_fields(result):
     yield "change.purpose", c.get("purpose")
     yield "change.summary", c.get("summary")
     yield "triage.reason", t.get("reason")
+    yield "overview", result.get("overview")
     for f in result.get("findings", []):
         for k in ("title", "symptom", "cause", "condition", "impact", "verified_by"):
             yield k, f.get(k)
@@ -932,7 +1075,10 @@ def render_human(result, reader=None):
     minors = minors[:minor_max] if minor_max is not None else minors
     rules = rules[:rule_max] if rule_max is not None else rules
     head, line = conclusion(result, reader)
-    out = [head, ""] + ([line] if line else []) + [context_line(result, reader), ""]
+    out = [head, ""] + ([line] if line else []) + [context_line(result, reader)]
+    if result.get("overview"):
+        out.append(f"全体の見立て: {clip(result['overview'])}。")
+    out.append("")
     i = 0
     if musts:
         out += [f"### マージの前に直してください（{len(musts)}件）", ""]
@@ -976,9 +1122,16 @@ def render_human(result, reader=None):
             out.append(f"- ほか{hidden_rule}件")
         out.append("")
     prev = result.get("previous") or {}
-    if prev.get("resolved") or prev.get("carried_over"):
+    if prev.get("resolved") or prev.get("carried_over") or prev.get("systemic"):
         out += ["### 前回の指摘", "", f"- 直った: {', '.join(prev.get('resolved', [])) or 'なし'}",
-                f"- 残っている: {', '.join(prev.get('carried_over', [])) or 'なし'}", ""]
+                f"- 残っている: {', '.join(prev.get('carried_over', [])) or 'なし'}"]
+        sysl = prev.get("systemic") or []
+        if sysl:
+            fixed = [x["loc"] for x in sysl if x.get("status") == "fixed"]
+            remain = [x["loc"] for x in sysl if x.get("status") == "remaining"]
+            out.append(f"- 同じ原因のほかの場所: 直った {len(fixed)}か所、残っている {len(remain)}か所"
+                       + (f"（{', '.join(remain[:n])}）" if remain else ""))
+        out.append("")
     pre = result.get("pre_existing") or []
     if pre:
         out += [f"### この変更の前からある問題（{len(pre)}件。今回の合否には入れていません）", ""]
@@ -1029,6 +1182,8 @@ def render_github(result):
     waits = [h for h in result["human_decisions"] if h.get("blocking")]
     asks = [h for h in result["human_decisions"] if not h.get("blocking")]
     s = [f"### レビュー: {VERDICT_JA[result['verdict']]}", "", context_line(result, "reviewer"), ""]
+    if result.get("overview"):
+        s += [f"全体の見立て: {clip(result['overview'])}。", ""]
     if musts:
         s += ["**マージ前に直すこと**"] + [f"- [ ] {f['title']}（{loc(result, f['file'], f['line'])}）" for f in musts] + [""]
     if waits:
@@ -1069,6 +1224,7 @@ def render_github(result):
             body += ["", "<details><summary>直し方の案</summary>", "", fx["local"], "</details>"]
         body.append(f"\n<!-- monosashi:{f['id']} kind={f.get('kind', '')} -->")
         comments.append({"path": f["file"], "line": f["line"], "side": "RIGHT", "body": "\n".join(body)})
+    s += ["", "<!-- monosashi:run " + json.dumps(compact_run(result), ensure_ascii=False).replace("--", "- -") + " -->"]
     return {"summary": "\n".join(s) + "\n", "comments": comments}
 
 
@@ -1084,12 +1240,30 @@ def cmd_render(a):
         print(json.dumps(render_github(result), ensure_ascii=False, indent=2))
 
 
+def filter_posted(comments, findings, posted):
+    """前回の指摘と同じ物（previous_id が PR にもう投稿されている）は、行コメントを出し直さない。"""
+    keep = []
+    for c, f in zip(comments, findings):
+        if f.get("previous_id") and f["previous_id"] in posted:
+            continue
+        keep.append(c)
+    return keep
+
+
 def cmd_post(a):
     result = load_json(a.result)
     if "verdict" not in result:
         fail("verdict がありません。先に validate を流してください")
     gh = render_github(result)
-    payload = {"commit_id": result["change"]["head"], "event": "COMMENT", "body": gh["summary"], "comments": gh["comments"]}
+    posted = set()
+    r = subprocess.run(["gh", "api", f"repos/{a.repo}/pulls/{a.pr}/comments?per_page=100"], capture_output=True, text=True)
+    if r.returncode == 0:
+        try:
+            posted = {m.group(1) for c in json.loads(r.stdout) for m in [MARK.search(c.get("body") or "")] if m}
+        except json.JSONDecodeError:
+            pass
+    comments = filter_posted(gh["comments"], result["findings"], posted)
+    payload = {"commit_id": result["change"].get("head_sha") or result["change"]["head"], "event": "COMMENT", "body": gh["summary"], "comments": comments}
     if not a.yes:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         print("投稿していません（--yes を付けると投稿します）", file=sys.stderr)
@@ -1164,6 +1338,38 @@ def cmd_learn(a):
         print(json.dumps(item, ensure_ascii=False)); return
 
 
+def prune_runs(days):
+    import time
+    cut = time.time() - days * 86400
+    for f in (HOME / "runs").glob("*/*.json"):
+        if f.stat().st_mtime < cut:
+            f.unlink()
+
+
+def cmd_save(a):
+    result = load_json(a.result)
+    if "verdict" not in result:
+        fail("verdict がありません。先に validate を流してください")
+    head = git(a.repo, "rev-parse", result["change"].get("head") or "HEAD").strip()
+    result["change"]["head_sha"] = head
+    Path(a.result).write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    path = run_path(a.repo, a.branch or branch_of(a.repo, "HEAD"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    hp = HOME / "history" / (repo_key(a.repo) + ".json")
+    hist = load_json(hp) if hp.exists() else {"version": "1", "proposals": []}
+    import datetime
+    for r in result.get("rule_proposals", []):
+        if r.get("policy"):
+            hist["proposals"].append({"policy": r["policy"], "date": datetime.date.today().isoformat(),
+                                      "branch": path.stem, "round": result.get("round", 1), "rule": r.get("id")})
+    hp.parent.mkdir(parents=True, exist_ok=True)
+    hp.write_text(json.dumps(hist, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    ruler = result.get("ruler") or {}
+    prune_runs(int(ruler.get("runs_keep_days", RUNS_KEEP_DAYS)))
+    print(json.dumps({"saved": str(path), "history": str(hp)}, ensure_ascii=False))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="monosashi.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1175,11 +1381,14 @@ def main(argv=None):
     t.add_argument("--repo", required=True); t.add_argument("--base", default="main"); t.add_argument("--head", default="HEAD")
     t.add_argument("--ruler", help="ruler の出力の JSON"); t.add_argument("--previous", help="前回の結果の JSON")
     t.add_argument("--me", help="呼んだ人の email。省略すると git config user.email")
+    t.add_argument("--pr", help="owner/name#12。PR に残した印から前回の結果を読む")
     v = sub.add_parser("validate", help="結果を確かめ、判定を計算して書き込む")
     v.add_argument("result"); v.add_argument("--ruler"); v.add_argument("--triage", help="triage の出力の JSON")
     v.add_argument("--index", help="index の出力の JSON"); v.add_argument("--repo", help="指摘の file:line がレビューした版にあるかを確かめる repo")
     x = sub.add_parser("index", help="呼び出し元・試験・同じ名前の定義を集め、本番に出ているかを見る")
     x.add_argument("--repo", required=True); x.add_argument("--base", default="main"); x.add_argument("--head", default="HEAD"); x.add_argument("--ruler")
+    sv = sub.add_parser("save", help="結果を手元に残す")
+    sv.add_argument("result"); sv.add_argument("--repo", required=True); sv.add_argument("--branch")
     n = sub.add_parser("learn", help="反応から学びの案を作る・人が決めた学びを足す")
     n.add_argument("action", choices=["github", "add", "list"]); n.add_argument("--repo", help="owner/name（github のとき）")
     n.add_argument("--since"); n.add_argument("--kind"); n.add_argument("--path"); n.add_argument("--do", choices=["suppress", "downgrade"])
@@ -1192,7 +1401,7 @@ def main(argv=None):
     o.add_argument("--yes", action="store_true", help="本当に投稿する")
     a = p.parse_args(argv)
     {"ruler": cmd_ruler, "triage": cmd_triage, "index": cmd_index, "validate": cmd_validate, "render": cmd_render,
-     "post": cmd_post, "learn": cmd_learn}[a.cmd](a)
+     "post": cmd_post, "learn": cmd_learn, "save": cmd_save}[a.cmd](a)
 
 
 if __name__ == "__main__":

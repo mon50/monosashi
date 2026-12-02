@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -416,3 +417,70 @@ class Guarantee(unittest.TestCase):
         self.assertEqual(gc["lang"], "ts")
         self.assertTrue(gc["found"]["strict"]); self.assertTrue(gc["found"]["no-explicit-any"])
         self.assertFalse(gc["found"]["no-unsafe-argument"])
+
+
+class Rounds(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp(); self.old = m.HOME; m.HOME = Path(self.home)
+
+    def tearDown(self):
+        m.HOME = self.old
+
+    def _first_result(self, repo):
+        r = result(findings=[finding(id="F1", file="src/admin/refund.ts", line=5, fix={"local": "a", "systemic": "b", "systemic_evidence": ["src/booking/cancel.ts:11", "src/booking/reschedule.ts:18"]})],
+                   verdict="block")
+        r["change"]["head"] = "HEAD~1"
+        p = Path(self.home) / "r1.json"; p.write_text(json.dumps(r, ensure_ascii=False))
+        return p
+
+    def test_save_then_find_previous_and_since(self):
+        repo = build("ts-round-two")
+        p = self._first_result(repo)
+        out = subprocess.run([sys.executable, str(ROOT / "skills/monosashi/scripts/monosashi.py"), "save", str(p), "--repo", str(repo)],
+                             capture_output=True, text=True, env=dict(os.environ, MONOSASHI_HOME=self.home))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        saved = json.loads(out.stdout)["saved"]
+        self.assertTrue(saved.startswith(self.home) and saved.endswith(".json"))
+        prev, src = m.find_previous(str(repo), "HEAD")
+        self.assertEqual(prev["round"], 1); self.assertEqual(src, saved)
+        head1 = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD~1"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(prev["head"], head1)
+        self.assertTrue(m.is_ancestor(str(repo), head1, "HEAD"))
+
+    def test_repo_key_stable_without_remote(self):
+        a, b = build("ts-round-two"), build("ts-round-two")
+        self.assertEqual(m.repo_key(str(a)), m.repo_key(str(b)))
+
+    def test_check_previous(self):
+        tri = {"previous": {"findings": [{"id": "F1", "severity": "must_fix"}, {"id": "F2", "severity": "nit"}],
+                            "systemic": [{"finding": "F1", "loc": "src/b.ts:3"}]}}
+        errs = m.check_previous(result(), tri)
+        self.assertTrue(any("overview" in e for e in errs))
+        self.assertTrue(any("F1" in e and "resolved" in e for e in errs))
+        self.assertTrue(any("src/b.ts:3" in e for e in errs))
+        ok = result(overview="目的に合っている", previous={"resolved": ["F1"], "carried_over": [], "systemic": [{"finding": "F1", "loc": "src/b.ts:3", "status": "remaining"}]})
+        self.assertEqual(m.check_previous(ok, tri), [])
+        bad = result(overview="x", previous={"resolved": ["F9", "F1"], "systemic": [{"finding": "F1", "loc": "src/b.ts:3", "status": "fixed"}]})
+        self.assertTrue(any("F9" in e for e in m.check_previous(bad, tri)))
+
+    def test_carried_coverage_and_render(self):
+        r = result(verdict="pass", overview="直しは目的の範囲に収まっている",
+                   coverage=[{"file": "src/a.ts", "checked": "前回読んだ", "result": "carried", "note": "今回の差分なし"}],
+                   previous={"resolved": ["F1"], "carried_over": [], "systemic": [{"finding": "F1", "loc": "src/b.ts:3", "status": "remaining"}]})
+        self.assertEqual(m.check(r, DEFAULT)[0], [])
+        out = m.render_human(r)
+        self.assertIn("全体の見立て: 直しは目的の範囲に収まっている。", out)
+        self.assertIn("前回見た。今回の変更なし", out)
+        self.assertIn("残っている 1か所（src/b.ts:3）", out)
+
+    def test_github_run_marker_roundtrip(self):
+        r = result(findings=[finding(fix={"local": "a", "systemic": "b", "systemic_evidence": ["x.ts:1"]})], verdict="block")
+        body = m.render_github(r)["summary"]
+        mm = m.RUNMARK.search(body)
+        self.assertIsNotNone(mm)
+        data = json.loads(mm.group(1))
+        self.assertEqual(data["findings"][0]["systemic_evidence"], ["x.ts:1"])
+
+    def test_filter_posted(self):
+        fs = [finding(id="F1", previous_id="F3"), finding(id="F2")]
+        self.assertEqual(len(m.filter_posted(["c1", "c2"], fs, {"F3"})), 1)
