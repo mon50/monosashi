@@ -412,19 +412,35 @@ def rule_sources(repo, base, changed):
         if name in RULE_NAMES or name.endswith(".mdc") and low.startswith(".cursor/") or any(low.startswith(d) for d in RULE_DIRS):
             add(f, "rule_file")
     # 文書の中で決まりらしい行（docs と根の Markdown）
-    mds = [f for f in files if f.lower().endswith((".md", ".mdx")) and (f.lower().startswith("docs/") or "/" not in f) and f not in found]
+    ancestors = {""}
+    for c in changed:
+        parts = c.split("/")[:-1]
+        for i in range(len(parts) + 1):
+            ancestors.add("/".join(parts[:i]))
+    def doc_like(f):
+        low = f.lower()
+        d = f.rsplit("/", 1)[0] if "/" in f else ""
+        return low.endswith((".md", ".mdx")) and (low.startswith("docs/") or "/docs/" in low or d in ancestors)
+    mds = sorted([f for f in files if doc_like(f) and f not in found], key=lambda f: (f.count("/"), f), reverse=True)
     for f in mds[:60]:
         try:
             text = git(repo, "show", f"{base}:{f}")
         except RuntimeError:
             continue
         hits = [i + 1 for i, line in enumerate(text.splitlines()) if RULE_WORDS.search(line)]
+        low = f.lower()
+        home_dir = (f[: low.find("docs/") - 1] if "/docs/" in "/" + low and not low.startswith("docs/") else (f.rsplit("/", 1)[0] if "/" in f else ""))
         if hits:
             add(f, "doc_rules", hits[:8])
+        elif home_dir and home_dir in ancestors:
+            # 変えたファイルの近くの文書は、決まりの言葉が無くても読む（決まりは「〜まで」「〜ずに」のようにも書かれるため）
+            add(f, "nearby_doc")
     # 当てはまる変えたファイル: 決まりのファイルのフォルダが、変えたファイルの上にあれば当てはまる
     for e in found.values():
         d = e["path"].rsplit("/", 1)[0] if "/" in e["path"] else ""
-        scoped = e["kind"] == "rule_file" and d and not any(d.lower().startswith(x.rstrip("/")) for x in (".github", ".cursor", "docs", "adr", "decisions", ".clinerules"))
+        if "/docs/" in "/" + e["path"].lower():
+            d = e["path"][: e["path"].lower().find("docs/") - 1] if not e["path"].lower().startswith("docs/") else ""
+        scoped = bool(d) and not any(d.lower().startswith(x.rstrip("/")) for x in (".github", ".cursor", "docs", "adr", "decisions", ".clinerules"))
         for c in changed:
             if not scoped or c.startswith(d + "/"):
                 e["applies_to"].append(c)
