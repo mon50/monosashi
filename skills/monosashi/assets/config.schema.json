@@ -140,6 +140,10 @@
           "description": "断った方針。repo と利用者の両方を合わせる"
         }
       }
+    },
+    "pr_rule_mining": {
+      "type": "boolean",
+      "description": "過去の PR のレビューコメントから暗黙のルールの候補を読むか（既定 false）"
     }
   }
 }

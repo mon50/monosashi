@@ -8,6 +8,7 @@
   render    結果を human・agent・github の形に描き分ける
   learn     人の反応から学びの案を作る（github）、人が決めた学びを足す（add）、一覧（list）
   save      結果を手元に残す（次の回の triage が自動で読む）。提案の記録も残す
+  pr-rules  過去の PR で人が書いたレビューコメントを集める（物差しの pr_rule_mining が true のときだけ使う）
   post      github の形を PR に投稿する（--yes を付けたときだけ。付けなければ中身を表示する）
 
 どのコマンドも結果を標準出力に JSON か Markdown で出し、診断は標準エラーに出す。
@@ -31,7 +32,8 @@ READERS = ["author", "reviewer", "outsider"]
 LIMITS = {"title": 30, "symptom": 200, "cause": 200, "condition": 160, "impact": 120, "fix.local": 300,
           "fix.systemic": 300, "verified_by": 100, "question": 100, "reason": 160, "covers": 80,
           "change.purpose": 120, "change.summary": 160, "pre_existing": 100, "not_reviewed": 60, "triage.reason": 80,
-          "coverage.checked": 80, "coverage.note": 100, "pass_reasons": 150, "aspect": 40, "overview": 200}
+          "coverage.checked": 80, "coverage.note": 100, "pass_reasons": 150, "aspect": 40, "overview": 200,
+          "suspicion": 150, "rule_note": 100}
 COMPAT = {"released": "本番に出ている物を変える。古い呼び出し元やデータが残る前提で直す",
           "unreleased": "まだ本番に出していない物。後方互換のための層は要らない",
           "unknown": "本番に出ているか分からない（tag も本番の branch も無い）"}
@@ -383,6 +385,79 @@ def guard_config(repo, head):
     return {"lang": lang, "files": names[:20], "found": found}
 
 
+RULE_NAMES = {"agents.md", "claude.md", "gemini.md", ".cursorrules", ".windsurfrules", ".clinerules", "review.md",
+              "contributing.md", "contributing", "architecture.md", "styleguide.md", "style_guide.md", "conventions.md",
+              "codeowners", "copilot-instructions.md", "pull_request_template.md", "development.md", "coding_guidelines.md"}
+RULE_DIRS = (".cursor/rules/", ".github/instructions/", ".clinerules/", "docs/adr/", "adr/", "docs/decisions/", "decisions/",
+             "docs/architecture/", ".github/pull_request_template/")
+RULE_WORDS = re.compile(r"必ず|禁止|しない(?:こと)?|してはいけない|しなければ|規約|決まり|ルール|原則|\bmust\b|\bmust not\b|\bnever\b|\balways\b|\bdo not\b|\bdon't\b|\bshould not\b|\bprohibited\b", re.I)
+RULES_MAX = 20
+
+
+def rule_sources(repo, base, changed):
+    """repo の置き方に依らず、変えたファイルに効きそうな決まりを集める。近いフォルダの決まりが先。"""
+    try:
+        files = git(repo, "ls-tree", "-r", "--name-only", base).splitlines()
+    except RuntimeError:
+        return []
+    found = {}
+
+    def add(path, kind, lines=None):
+        e = found.setdefault(path, {"path": path, "kind": kind, "applies_to": [], "lines": lines or []})
+        return e
+
+    for f in files:
+        name = f.rsplit("/", 1)[-1].lower()
+        low = f.lower()
+        if name in RULE_NAMES or name.endswith(".mdc") and low.startswith(".cursor/") or any(low.startswith(d) for d in RULE_DIRS):
+            add(f, "rule_file")
+    # 文書の中で決まりらしい行（docs と根の Markdown）
+    mds = [f for f in files if f.lower().endswith((".md", ".mdx")) and (f.lower().startswith("docs/") or "/" not in f) and f not in found]
+    for f in mds[:60]:
+        try:
+            text = git(repo, "show", f"{base}:{f}")
+        except RuntimeError:
+            continue
+        hits = [i + 1 for i, line in enumerate(text.splitlines()) if RULE_WORDS.search(line)]
+        if hits:
+            add(f, "doc_rules", hits[:8])
+    # 当てはまる変えたファイル: 決まりのファイルのフォルダが、変えたファイルの上にあれば当てはまる
+    for e in found.values():
+        d = e["path"].rsplit("/", 1)[0] if "/" in e["path"] else ""
+        scoped = e["kind"] == "rule_file" and d and not any(d.lower().startswith(x.rstrip("/")) for x in (".github", ".cursor", "docs", "adr", "decisions", ".clinerules"))
+        for c in changed:
+            if not scoped or c.startswith(d + "/"):
+                e["applies_to"].append(c)
+        e["scope"] = d if scoped else "repo"
+    def rank(e):
+        depth = e["scope"].count("/") + 1 if e["scope"] != "repo" else 0
+        return (0 if e["kind"] == "rule_file" else 1, -depth, e["path"])
+    out = sorted([e for e in found.values() if e["applies_to"]], key=rank)
+    return out[:RULES_MAX]
+
+
+def exemplars(repo, base, changed, per_file=2):
+    """書かれていない決まりを見るため、変えたファイルと同じフォルダ・同じ種類の、変えていないファイルを選ぶ。"""
+    try:
+        files = git(repo, "ls-tree", "-r", "--name-only", base).splitlines()
+    except RuntimeError:
+        return []
+    changed_set = set(changed)
+    out = []
+    for c in changed:
+        if not c.endswith(CODE_EXT) or classify(c) == "test":
+            continue
+        d = c.rsplit("/", 1)[0] if "/" in c else ""
+        ext = "." + c.rsplit(".", 1)[-1]
+        same = [f for f in files if f not in changed_set and f.endswith(ext) and (f.rsplit("/", 1)[0] if "/" in f else "") == d and classify(f) != "test"]
+        if not same and d:
+            parent = d.rsplit("/", 1)[0] if "/" in d else ""
+            same = [f for f in files if f not in changed_set and f.endswith(ext) and f.startswith(parent + "/" if parent else "") and classify(f) != "test"]
+        if same:
+            out.append({"file": c, "examples": sorted(same)[:per_file]})
+    return out
+
+
 def load_policies():
     return load_json(ASSETS / "policies.json").get("policies", [])
 
@@ -595,7 +670,9 @@ def cmd_triage(a):
            "suggested_depth": depth, "reasons": reasons,
            "reader": reader, "reader_reason": reader_why, "weakening_signals": signals,
            "guarantee_signals": guarantees, "guard_config": guard_config(a.repo, a.base),
-           "policy_signals": policy_signals(a.repo, a.base, ruler, load_history(a.repo)), "per_file": rows,
+           "policy_signals": policy_signals(a.repo, a.base, ruler, load_history(a.repo)),
+           "rule_sources": rule_sources(a.repo, a.base, [r["path"] for r in reviewed]),
+           "exemplars": exemplars(a.repo, a.base, [r["path"] for r in reviewed]), "per_file": rows,
            "previous": None if not prev else {
                "source": prev_src, "round": prev.get("round", 1), "head": prev.get("head"),
                "findings": prev.get("findings", []),
@@ -802,6 +879,8 @@ def check(result, ruler, triage=None):
     if triage and triage.get("over_round_max") and not any(h.get("reason_kind") == "not_converging" for h in result["human_decisions"]):
         errs.append("往復の上限を超えています。個々の指摘をやめ、「やり方を考え直す」を not_converging の項目として1つ返してください")
     errs += check_policy_proposals(result, ruler, triage)
+    errs += check_rules_read(result, triage)
+    errs += check_no_finding_evidence(result, ruler)
     for r in result["rule_proposals"]:
         ex = r.get("examples") or {}
         if not ex.get("hit") or not ex.get("safe"):
@@ -810,6 +889,47 @@ def check(result, ruler, triage=None):
         errs.append("reader は author・reviewer・outsider のどれか")
     errs += check_text(result)
     return errs, warns
+
+
+LOC_RE = re.compile(r"[\w./@-]+\.\w+:\d+")
+RUN_RE = re.compile(r"動かし|実行し|試験.*通|テスト.*通|tsc|lint|npm test|pytest|node --test")
+
+
+def check_rules_read(result, triage):
+    """集めた決まりを、すべて読んだか当てはまらないかに振り分けたか。"""
+    errs = []
+    srcs = (triage or {}).get("rule_sources") or []
+    if not srcs:
+        return errs
+    got = {r.get("path"): r for r in result.get("rules_read", [])}
+    lack = [x["path"] for x in srcs if x["path"] not in got]
+    if lack:
+        errs.append("集めた決まりを、rules_read に status（read か not_applicable）つきで書いてください: " + ", ".join(lack[:8]) + ("…" if len(lack) > 8 else ""))
+    for path, r in got.items():
+        if r.get("status") not in ("read", "not_applicable"):
+            errs.append(f"rules_read（{path}）: status は read か not_applicable")
+        elif r["status"] == "not_applicable" and not r.get("note"):
+            errs.append(f"rules_read（{path}）: 当てはまらないなら、note にその理由を書いてください")
+    return errs
+
+
+def check_no_finding_evidence(result, ruler):
+    """止める指摘が無いときは、疑った点と、マージしてよい理由に根拠を書かせる。「ほんとに？」に答えられるように。"""
+    errs = []
+    blocks = set(ruler.get("block_on", ["must_fix"]))
+    if any(f.get("severity") in blocks for f in result.get("findings", [])):
+        return errs
+    need = 1 if result.get("triage", {}).get("depth") in ("skip", "light") else 2
+    sus = result.get("suspicions") or []
+    if result.get("triage", {}).get("depth") != "skip" and len(sus) < need:
+        errs.append(f"止める指摘がありません。suspicions（疑ったが問題なしとした点）を{need}つ以上、what・checked・why_ok・loc（file:line）つきで書いてください")
+    for i, x in enumerate(sus):
+        if not x.get("what") or not x.get("why_ok") or not LOC_RE.search(x.get("loc", "")):
+            errs.append(f"suspicions[{i}] に what・why_ok と、loc（file:line）を書いてください")
+    for i, r in enumerate(result.get("pass_reasons") or []):
+        if not LOC_RE.search(r) and not RUN_RE.search(r):
+            errs.append(f"pass_reasons[{i}] に根拠（file:line か、動かした確かめ）を入れてください: {r[:30]}…")
+    return errs
 
 
 def check_policy_proposals(result, ruler, triage):
@@ -939,6 +1059,12 @@ def text_fields(result):
         yield "coverage.note", c.get("note")
     for x in result.get("pass_reasons", []):
         yield "pass_reasons", x
+    for x in result.get("suspicions", []):
+        yield "suspicion", x.get("what")
+        yield "suspicion", x.get("why_ok")
+    for x in result.get("rules_read", []):
+        yield "rule_note", x.get("note")
+        yield "rule_note", x.get("applied")
     for x in result.get("checked_aspects", []) + result.get("unchecked_aspects", []):
         yield "aspect", x
 
@@ -1058,6 +1184,8 @@ def conclusion(result, reader):
     waits = [h for h in result["human_decisions"] if h.get("blocking")]
     asks = [h for h in result["human_decisions"] if not h.get("blocking")]
     head = {"block": "このままではマージできません", "needs_human": "人が決めるまでマージを待ちます", "pass": "マージしてよいです"}[v]
+    if v == "pass" and result["triage"].get("depth") in ("skip", "light"):
+        head += "（差分と、直接呼ぶ所までを見た範囲で）"
     parts = []
     if musts:
         parts.append(f"直すことが{len(musts)}件")
@@ -1163,6 +1291,14 @@ def coverage_block(result, n):
     t = result["triage"]
     for f in (t.get("focus") or [])[:n]:
         out.append(f"- 特によく見たファイル: `{f['file']}`（{clip(f['because'])}）")
+    rr = result.get("rules_read") or []
+    if rr:
+        read = [r for r in rr if r.get("status") == "read"]
+        out.append(f"- 読んだ決まり: {len(read)}件（当てはまらないとした物 {len(rr) - len(read)}件）")
+        for r in read[:n]:
+            out.append(f"  - `{r['path']}`" + (f": {clip(r['applied'])}" if r.get("applied") else ""))
+        if len(read) > n:
+            out.append(f"  - ほか{len(read) - n}件")
     sup = result.get("suppressed") or []
     if sup:
         out.append(f"- 出していない指摘: {len(sup)}件（過去の反応で、不要とされることが多かった種類のため）")
@@ -1205,6 +1341,11 @@ def render_human(result, reader=None):
             i += 1; out += question_block(i, h, n, result)
     if result["verdict"] == "pass" and result.get("pass_reasons"):
         out += ["### マージしてよい理由", ""] + [f"- {x}" for x in result["pass_reasons"]] + [""]
+    if result.get("suspicions") and not musts:
+        out += ["### 疑ったが、問題なしとした点", ""]
+        for x in result["suspicions"]:
+            out.append(f"- {x['what']} — {loc(result, *split_loc(x['loc']))}。{('確かめたこと: ' + clip(x['checked']) + '。') if x.get('checked') else ''}問題なしとした理由: {clip(x['why_ok'])}")
+        out.append("")
     out += coverage_block(result, n)
     if asks:
         out += [f"### 答えてほしいこと（{len(asks)}件。マージは止めません）", ""]
@@ -1288,6 +1429,8 @@ def render_agent(result):
         "coverage": result.get("coverage", []),
         "suppressed": result.get("suppressed", []),
         "pass_reasons": result.get("pass_reasons", []),
+        "suspicions": result.get("suspicions", []),
+        "rules_read": result.get("rules_read", []),
         "not_reviewed": result["not_reviewed"],
     }
 
@@ -1490,6 +1633,27 @@ def cmd_save(a):
     print(json.dumps({"saved": str(path), "history": str(hp)}, ensure_ascii=False))
 
 
+BOT = re.compile(r"\[bot\]$|^(github-actions|dependabot|renovate|coderabbitai|copilot)", re.I)
+
+
+def cmd_pr_rules(a):
+    """過去の PR で人が書いたレビューコメントを集める。繰り返す指摘を、暗黙のルールの候補にするため。"""
+    comments = gh_json(f"repos/{a.repo}/pulls/comments?per_page=100&sort=created&direction=desc")[:a.limit]
+    out = []
+    for c in comments:
+        user = (c.get("user") or {}).get("login", "")
+        body = (c.get("body") or "").strip()
+        if not body or BOT.search(user) or MARK.search(body):
+            continue
+        out.append({"path": c.get("path"), "body": body[:300], "pr": (c.get("pull_request_url") or "").rsplit("/", 1)[-1]})
+    dirs = {}
+    for x in out:
+        d = (x["path"] or "").rsplit("/", 1)[0]
+        dirs[d] = dirs.get(d, 0) + 1
+    print(json.dumps({"comments": out, "by_dir": dict(sorted(dirs.items(), key=lambda kv: -kv[1])),
+                      "note": "暗黙のルールの候補を作る材料。候補は人に見せ、認められた物だけを学びか REVIEW.md の案にする"}, ensure_ascii=False, indent=2))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="monosashi.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1507,6 +1671,8 @@ def main(argv=None):
     v.add_argument("--index", help="index の出力の JSON"); v.add_argument("--repo", help="指摘の file:line がレビューした版にあるかを確かめる repo")
     x = sub.add_parser("index", help="呼び出し元・試験・同じ名前の定義を集め、本番に出ているかを見る")
     x.add_argument("--repo", required=True); x.add_argument("--base", default="main"); x.add_argument("--head", default="HEAD"); x.add_argument("--ruler")
+    pr_ = sub.add_parser("pr-rules", help="過去の PR のレビューコメントを集める（pr_rule_mining が true のとき）")
+    pr_.add_argument("--repo", required=True, help="owner/name"); pr_.add_argument("--limit", type=int, default=100)
     sv = sub.add_parser("save", help="結果を手元に残す")
     sv.add_argument("result"); sv.add_argument("--repo", required=True); sv.add_argument("--branch")
     n = sub.add_parser("learn", help="反応から学びの案を作る・人が決めた学びを足す")
@@ -1521,7 +1687,7 @@ def main(argv=None):
     o.add_argument("--yes", action="store_true", help="本当に投稿する")
     a = p.parse_args(argv)
     {"ruler": cmd_ruler, "triage": cmd_triage, "index": cmd_index, "validate": cmd_validate, "render": cmd_render,
-     "post": cmd_post, "learn": cmd_learn, "save": cmd_save}[a.cmd](a)
+     "post": cmd_post, "learn": cmd_learn, "save": cmd_save, "pr-rules": cmd_pr_rules}[a.cmd](a)
 
 
 if __name__ == "__main__":

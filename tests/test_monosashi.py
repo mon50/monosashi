@@ -18,7 +18,9 @@ def result(**kw):
          "triage": {"depth": "standard", "reason": "ふだんの大きさ"}, "findings": [], "human_decisions": [],
          "rule_proposals": [], "not_reviewed": ["実機での動き"],
          "coverage": [{"file": "src/a.ts", "checked": "全部読んだ", "result": "ok", "note": "確かめ済み"}],
-         "pass_reasons": ["送る先と回数を確かめた"]}
+         "pass_reasons": ["送る先と回数を src/a.ts:3 で確かめた"],
+         "suspicions": [{"what": "2回送らないか", "checked": "呼び出し元を見た", "why_ok": "1か所からしか呼ばない", "loc": "src/a.ts:3"},
+                        {"what": "宛先が空のとき", "checked": "読んだ", "why_ok": "手前で止める", "loc": "src/a.ts:2"}]}
     r.update(kw)
     return r
 
@@ -563,3 +565,53 @@ class Policies(unittest.TestCase):
         r = result(verdict="block", findings=[finding()], rule_proposals=[{"id": "R1", "place": "x", "content": "x", "covers": "y", "policy": "boundaries", "diff_loc": "a.ts:1"}])
         self.assertEqual(m.render_agent(r)["rule_proposals"], [])
         self.assertIn("取り入れの提案（boundaries）", m.render_human(r))
+
+
+class Rules(unittest.TestCase):
+    def _repo(self, files):
+        t = tempfile.mkdtemp()
+        g = lambda *a: subprocess.run(["git", "-C", t, *a], check=True, capture_output=True)
+        g("init", "-q", "-b", "main"); g("config", "user.email", "a@b"); g("config", "user.name", "a")
+        for k, v in files.items():
+            Path(t, k).parent.mkdir(parents=True, exist_ok=True); Path(t, k).write_text(v)
+        g("add", "."); g("commit", "-qm", "b")
+        return t
+
+    def test_rule_sources_any_layout(self):
+        t = self._repo({"AGENTS.md": "x", "packages/api/AGENTS.md": "y", "packages/web/CLAUDE.md": "z",
+                        ".cursor/rules/db.mdc": "q", "docs/guide.md": "a\n例外は必ず握りつぶさない\nb", "docs/intro.md": "hello",
+                        "packages/api/src/a.ts": "1", "packages/web/b.ts": "2"})
+        srcs = m.rule_sources(t, "main", ["packages/api/src/a.ts"])
+        paths = [x["path"] for x in srcs]
+        self.assertEqual(paths[0], "packages/api/AGENTS.md")  # 近いフォルダの決まりが先
+        self.assertIn("AGENTS.md", paths); self.assertIn(".cursor/rules/db.mdc", paths)
+        self.assertNotIn("packages/web/CLAUDE.md", paths)   # 当てはまらないフォルダ
+        doc = next(x for x in srcs if x["path"] == "docs/guide.md")
+        self.assertEqual(doc["lines"], [2]); self.assertNotIn("docs/intro.md", paths)
+
+    def test_exemplars(self):
+        t = self._repo({"src/booking/create.ts": "1", "src/booking/cancel.ts": "2", "src/booking/x.test.ts": "3", "src/other/o.ts": "4"})
+        ex = m.exemplars(t, "main", ["src/booking/note.ts"])
+        self.assertEqual(ex[0]["examples"], ["src/booking/cancel.ts", "src/booking/create.ts"])
+
+    def test_rules_read_required(self):
+        tri = {"rule_sources": [{"path": "AGENTS.md"}, {"path": "docs/guide.md"}]}
+        errs = m.check_rules_read(result(rules_read=[{"path": "AGENTS.md", "status": "read"}]), tri)
+        self.assertTrue(any("docs/guide.md" in e for e in errs))
+        ok = result(rules_read=[{"path": "AGENTS.md", "status": "read"}, {"path": "docs/guide.md", "status": "not_applicable", "note": "画面の決まり"}])
+        self.assertEqual(m.check_rules_read(ok, tri), [])
+
+    def test_no_finding_evidence(self):
+        errs = m.check_no_finding_evidence(result(suspicions=[], pass_reasons=["問題は見つからなかった"]), DEFAULT)
+        self.assertEqual(len(errs), 2)
+        light = result(triage={"depth": "light", "reason": "小さい"}, suspicions=result()["suspicions"][:1], pass_reasons=["試験を動かして通った"])
+        self.assertEqual(m.check_no_finding_evidence(light, DEFAULT), [])
+        self.assertEqual(m.check_no_finding_evidence(result(findings=[finding()], suspicions=[]), DEFAULT), [])
+
+    def test_render_light_pass_and_suspicions(self):
+        r = result(verdict="pass", triage={"depth": "light", "reason": "小さい"},
+                   rules_read=[{"path": "AGENTS.md", "status": "read", "applied": "例外を握りつぶさない"}])
+        out = m.render_human(r)
+        self.assertTrue(out.startswith("## 結論: マージしてよいです（差分と、直接呼ぶ所までを見た範囲で）"))
+        self.assertIn("### 疑ったが、問題なしとした点", out)
+        self.assertIn("読んだ決まり: 1件", out)

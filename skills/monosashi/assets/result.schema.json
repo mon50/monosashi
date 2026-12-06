@@ -534,7 +534,7 @@
       "items": {
         "type": "string"
       },
-      "description": "マージしてよい判定のとき必ず。何を確かめて、なぜ問題ないか（1件150字以内）"
+      "description": "マージしてよい判定のとき必ず。それぞれに file:line か、動かした確かめを入れる（1件150字以内）"
     },
     "suppressed": {
       "type": "array",
@@ -546,6 +546,63 @@
     "overview": {
       "type": "string",
       "description": "2回目以降は必ず。PR 全体が目的にまだ合っているか、直し方が場当たりでないかを1〜3行（200字以内）"
+    },
+    "suspicions": {
+      "type": "array",
+      "description": "止める指摘が無いときは必ず。疑ったが問題なしとした点",
+      "items": {
+        "type": "object",
+        "required": [
+          "what",
+          "why_ok",
+          "loc"
+        ],
+        "properties": {
+          "what": {
+            "type": "string"
+          },
+          "checked": {
+            "type": "string"
+          },
+          "why_ok": {
+            "type": "string"
+          },
+          "loc": {
+            "type": "string",
+            "description": "file:line"
+          }
+        }
+      }
+    },
+    "rules_read": {
+      "type": "array",
+      "description": "triage の rule_sources をすべて振り分ける",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "status"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "read",
+              "not_applicable"
+            ]
+          },
+          "applied": {
+            "type": "string",
+            "description": "当てはまった決まり（100字以内）"
+          },
+          "note": {
+            "type": "string",
+            "description": "当てはまらない理由（100字以内）"
+          }
+        }
+      }
     }
   }
 }
