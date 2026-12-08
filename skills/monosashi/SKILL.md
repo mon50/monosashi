@@ -3,7 +3,7 @@ name: monosashi
 description: コードの変更（PR、ブランチ、commit の範囲、作業ツリーの差分）をレビューする。壊れないか（仕様との一致・挙動・安全性）と、育てられるか（設計の整合・保守性）を見て、起こりうる問題ごとに、機械・AI・人のどれが止めるかを返す。目的から直し方の高さを選び、決められないことは理由と一緒に人へ渡し、次から機械で止めるルール案も出す。「レビューして」「PR を見て」「マージしてよいか見て」「この差分を確かめて」と頼まれたとき、Bot や AI がレビューを頼んだとき、2回目のレビューのときに使う。名前を出されなくても、コードの変更の良し悪しを判断する依頼なら使う。
 license: MIT
 metadata:
-  version: "0.11.0"
+  version: "0.12.0"
 ---
 
 # monosashi
@@ -46,8 +46,8 @@ metadata:
 4. **見る**: 短くと標準は自分で、`prompts/review-breaks.md`・`review-maintainable.md`・`review-design.md` を順に読んで見る（短くの全体の形は、兆候の振り分けだけ）。フルは新しい文脈の subagent 3つに、それぞれと材料を渡す。よく見るファイルはフルの見方で見る。変えたファイルごとに、何で確かめたかと、索引の呼び出し元を何か所見たかを控える
 5. **振り分け**: 機械で止められる物はルール案、AI が確かめられる物は 6 へ、AI が決められない物は理由を付けて人へ（`references/routing.md`）。ルール案は設計 > lint・型 > 試験 > 文章の順に上から出す。repo が採っていない方針で今回の差分に効いた物は、取り入れの提案として1件まで添える（`references/policies.md`）。宗派の分かれる書き方は、repo の決まり・過去の実装・人の記録にあるときだけ当てる
 6. **確かめる**: 候補を1件ずつコードに当て直す。フルは `prompts/verify.md` で新しい文脈に確かめさせる。1つの指摘に1つの問題。この変更で生まれていない問題は `pre_existing` へ
-7. **まとめる**: 結果を1つの JSON にする（書き方と記入済みの見本は `references/result.md`）。重さは自分で付け、判定は付けない。根拠はどれも `claim`・`loc`・`level`（確かさの段）・`run` の形で書く。読んだ決まりを `rules_read` に、全体の形を `design` に、止める指摘が無いときは疑った点を `suspicions` に、安全と言える決め手を `key_fact` に書く。`validate <result.json> --ruler --triage --index --repo` が形と `file:line` の実在を確かめ、学びを当て、判定を計算して result.json に書き込む
-8. **返す**: `save <result.json> --repo <repo>` で結果を手元に残してから、`render <result.json>` で人向けの形にする（`references/output.md`）。AI が直すなら `--form agent`、PR に残すなら `--form github`。投稿（`post`）は、利用者か物差しが選んだときだけ
+7. **まとめる**: 結果を1つの JSON にする（書き方と記入済みの見本は `references/result.md`）。重さは自分で付け、判定は付けない。根拠はどれも `claim`・`loc`・`level`（確かさの段）・`run` の形で書く。読んだ決まりを `rules_read` に、全体の形を `design` に、止める指摘が無いときは疑った点を `suspicions` に、安全と言える決め手を `key_fact` に、本番への影響と問題ないと言える理由と一緒に書く。`validate <result.json> --ruler --triage --index --repo` が形と `file:line` の実在を確かめ、学びを当て、判定を計算して result.json に書き込む
+8. **返す**: `save <result.json> --repo <repo>` で結果を手元に残してから、`render <result.json>` で人向けの形にする（`references/output.md`）。AI が直すなら `--form agent`、PR に残すなら `--form github`。投稿は利用者か物差しが選んだときだけ、必ず `post --dir <repo>` で行う（要約は短く、中身は行コメントになる。人向けの形を貼らない）
 9. **学ぶ**: 人が指摘を否定したとき、または頼まれたとき、学びの案を見せ、認められた物だけを足す（`references/learning.md`）
 
 ## 環境ごとの代わり

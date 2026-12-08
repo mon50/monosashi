@@ -604,8 +604,26 @@
       }
     },
     "key_fact": {
-      "$ref": "#/$defs/claim",
-      "description": "マージしてよいときは必ず。安全と言える決め手の事実を1つ。段4に届かなければ、届かなかった段のまま書く"
+      "allOf": [
+        {
+          "$ref": "#/$defs/claim"
+        }
+      ],
+      "properties": {
+        "impact": {
+          "type": "string",
+          "description": "本番で何が変わり、何が変わらないか（150字以内）。本番に出ていない物を変えるなら、そう書く"
+        },
+        "why_ok": {
+          "type": "string",
+          "description": "それで問題ないと言える理由（150字以内）。種類は決めない"
+        }
+      },
+      "required": [
+        "impact",
+        "why_ok"
+      ],
+      "description": "マージしてよいときは必ず。安全と言える決め手の事実を1つ、本番への影響と、問題ないと言える理由と一緒に"
     },
     "design": {
       "type": "object",

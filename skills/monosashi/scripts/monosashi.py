@@ -33,7 +33,7 @@ LIMITS = {"title": 30, "symptom": 200, "cause": 200, "condition": 160, "impact":
           "fix.systemic": 300, "claim": 150, "run": 100, "question": 100, "reason": 160, "covers": 80,
           "change.purpose": 120, "change.summary": 160, "pre_existing": 100, "not_reviewed": 60, "triage.reason": 80,
           "coverage.checked": 80, "coverage.note": 100, "pass_reasons": 150, "aspect": 40, "overview": 200,
-          "suspicion": 150, "rule_note": 100, "design.summary": 200, "from_scratch": 150}
+          "suspicion": 150, "rule_note": 100, "design.summary": 200, "from_scratch": 150, "key_fact.impact": 150, "key_fact.why_ok": 150}
 # 確かさの段（pstack の blast-radius の考え方）。1（言っただけ）は根拠にならない
 LEVEL_JA = {2: "行を示した", 3: "道筋をたどった", 4: "動かして確かめた", 5: "動いているアプリで再現した"}
 COMPAT = {"released": "本番に出ている物を変える。古い呼び出し元やデータが残る前提で直す",
@@ -1187,6 +1187,8 @@ def check_no_finding_evidence(result, ruler):
             errs.append("マージしてよい判定になります。key_fact（安全と言える決め手の事実を1つ。どの段まで確かめたか）を書いてください")
         else:
             errs += check_claim(result["key_fact"], "key_fact")
+            if not result["key_fact"].get("impact") or not result["key_fact"].get("why_ok"):
+                errs.append("key_fact に impact（本番で何が変わり、何が変わらないか。本番に出ていない物ならそう書く）と、why_ok（それで問題ないと言える理由）を書いてください")
     return errs
 
 
@@ -1355,6 +1357,10 @@ def text_fields(result):
     for x in result.get("suspicions", []):
         yield "suspicion", x.get("what")
         yield "suspicion", x.get("why_ok")
+    k = result.get("key_fact") or {}
+    if isinstance(k, dict):
+        yield "key_fact.impact", k.get("impact")
+        yield "key_fact.why_ok", k.get("why_ok")
     d = result.get("design") or {}
     yield "design.summary", d.get("summary")
     fs = d.get("from_scratch") or {}
@@ -1474,7 +1480,9 @@ def cmd_validate(a):
             if c.get("file") in totals and isinstance(c.get("callers_seen"), int):
                 c["callers_total"] = totals[c["file"]]
         result["index_note"] = triage["index"].get("note")
-        result["release"] = {"ref": triage["index"].get("release_ref"), "how": triage["index"].get("release_how")}
+        syms = triage["index"].get("symbols", [])
+        result["release"] = {"ref": triage["index"].get("release_ref"), "how": triage["index"].get("release_how"),
+                             "changed_total": len(syms), "changed_released": sum(1 for e in syms if e.get("released"))}
     apply_learnings(result, ruler.get("learnings", []))
     result["verdict"] = verdict_of(result, ruler)
     Path(a.result).write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -1681,9 +1689,7 @@ def render_human(result, reader=None):
         for h in waits:
             i += 1; out += question_block(i, h, n, result)
     if result["verdict"] == "pass" and (result.get("pass_reasons") or result.get("key_fact")):
-        out += ["### マージしてよい理由", ""]
-        if result.get("key_fact"):
-            out.append(f"- 決め手: {proof_text(result['key_fact'])}")
+        out += ["### マージしてよい理由", ""] + pass_lines(result)
         out += [f"- {proof_text(x)}" for x in result.get("pass_reasons") or []] + [""]
     if result.get("suspicions") and not musts:
         out += ["### 疑ったが、問題なしとした点", ""]
@@ -1783,50 +1789,74 @@ def render_agent(result):
     }
 
 
-def render_github(result):
-    """PR には何人もが来るので、読み手は別のレビュー者に決めて書く。"""
-    n = caps(result)[0]
+def commentable_lines(repo_dir, base, head):
+    """GitHub が行コメントを付けられる行（差分の hunk に入る、変更後の行）。"""
+    out, cur = {}, None
+    try:
+        raw = git(repo_dir, "diff", "-U3", f"{base}...{head}")
+    except RuntimeError:
+        return None
+    ln = 0
+    for line in raw.splitlines():
+        if line.startswith("+++ "):
+            cur = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@"):
+            m = re.search(r"\+(\d+)(?:,(\d+))?", line)
+            ln = int(m.group(1)) if m else 0
+        elif cur is not None and line[:1] in (" ", "+"):
+            out.setdefault(cur, set()).add(ln); ln += 1
+    return out
+
+
+def release_note(result):
+    """索引から分かる、本番に出ているかの事実。理由の文と並べて、人が照らせるようにする。"""
+    rel = result.get("release") or {}
+    if not rel.get("ref"):
+        return "本番に出ているかは分からない（tag も、物差しの released_ref も無い）" if rel else ""
+    tot, on = rel.get("changed_total"), rel.get("changed_released")
+    if isinstance(tot, int) and tot:
+        return f"比べた先 {rel['ref']}。変えた関数や型 {tot} 個のうち、本番に出ている物 {on} 個"
+    return f"比べた先 {rel['ref']}"
+
+
+def pass_lines(result):
+    """マージしてよい理由の頭。本番への影響と、それで問題ないと言える理由を、決め手と一緒に。"""
+    k = result.get("key_fact") or {}
+    out = []
+    if k.get("impact"):
+        rn = release_note(result)
+        out.append(f"- 本番への影響: {clip(k['impact'])}" + (f"（{rn}）" if rn else ""))
+    if k.get("why_ok"):
+        out.append(f"- 問題ないと言える理由: {clip(k['why_ok'])}")
+    if k:
+        out.append(f"- 決め手: {proof_text(k)}")
+    return out
+
+
+def render_github(result, commentable=None):
+    """PR には何人もが来るので、読み手は別のレビュー者に決めて書く。要約は短くし、中身は行コメントに置く。"""
     musts = [f for f in result["findings"] if f["severity"] == "must_fix"]
-    others = [f for f in result["findings"] if f["severity"] != "must_fix"]
     waits = [h for h in result["human_decisions"] if h.get("blocking")]
     asks = [h for h in result["human_decisions"] if not h.get("blocking")]
-    s = [f"### レビュー: {VERDICT_JA[result['verdict']]}", "", context_line(result, "reviewer"), ""]
-    if result.get("overview"):
-        s += [f"全体の見立て: {clip(result['overview'])}。", ""]
-    db = design_block(result)
-    if db:
-        s += ["**全体の形**"] + db[2:]
-    if musts:
-        s += ["**マージ前に直すこと**"] + [f"- [ ] {f['title']}（{loc(result, f['file'], f['line'])}）" for f in musts] + [""]
-    if waits:
-        s += ["**マージ前に決めてほしいこと**（このコメントへの返信で答えてください）"]
-        s += [f"- [ ] {h['question']}（{REASON_JA[h['reason_kind']]}: {h['reason']}）" for h in waits] + [""]
-    if result["verdict"] == "pass" and (result.get("pass_reasons") or result.get("key_fact")):
-        s += ["**マージしてよい理由**"] + ([f"- 決め手: {proof_text(result['key_fact'])}"] if result.get("key_fact") else [])
-        s += [f"- {proof_text(x)}" for x in result.get("pass_reasons") or []] + [""]
-    cov = result.get("coverage") or []
-    if cov:
-        s += ["<details>", f"<summary>確かめた範囲（{len(cov)}ファイル）</summary>", "", "| ファイル | 確かめたこと | 結果 |", "|---|---|---|"]
-        s += [f"| {loc(result, c['file'])} | {clip(c['checked'])} | {COVER.get(c.get('result'), '')}" + (f"（{clip(c['note'])}）" if c.get("note") else "") + " |" for c in cov]
-        s += ["", "</details>", ""]
-    if asks:
-        s += ["**答えてほしいこと**（マージは止めません）"]
-        s += [f"- {h['question']}（{REASON_JA[h['reason_kind']]}: {h['reason']}）" for h in asks] + [""]
-    if others or result["rule_proposals"]:
-        s += ["<details>", f"<summary>直すとよいこと（{len(others)}つ）と、次から機械で止める案（{len(result['rule_proposals'])}つ）</summary>", ""]
-        s += [f"- {f['title']}（{loc(result, f['file'], f['line'])}）: {f['fix']['local']}" for f in others]
-        for r in result["rule_proposals"]:
-            s += [f"- {r['covers']}（{r['place']}）", "  ```", "  " + r["content"].replace("\n", "\n  "), "  ```"]
-        s += ["</details>", ""]
-    s += [footer(result, n)]
-    pre = result.get("pre_existing") or []
-    if pre:
-        s += ["", "<details>", f"<summary>この変更の前からある問題 {len(pre)} 件（合否には入れていません）</summary>", ""]
-        s += [f"- {x}" for x in pre[:n]] + ["</details>"]
-    comments = []
+    comments, off = [], []
+
+    def can(file, line):
+        return commentable is None or line in (commentable.get(file) or set())
+
+    def place(file, line, body, label, alts=()):
+        for f2, l2 in [(file, line)] + [split_loc(x) for x in alts]:
+            if f2 and isinstance(l2, int) and can(f2, l2):
+                comments.append({"path": f2, "line": l2, "side": "RIGHT", "body": body})
+                return
+        else:
+            # 差分の外の行には行コメントを付けられない。中身ごと要約の折りたたみに入れる
+            where = f"（{loc(result, file, line)}）" if file else ""
+            rest = "\n".join(x for x in body.split("\n")[1:] if not x.startswith("<!--")).strip()
+            off.append([f"**{label}**{where}", "", rest, ""])
+
     for f in result["findings"]:
         fx = f["fix"]
-        body = [f"**{f['title']}**", ""]
+        body = [f"**{SEV[f['severity']][1]}: {f['title']}**", ""]
         if f.get("impact"):
             body += [f"なぜ困るか: {f['impact']}", ""]
         body += [f["symptom"], "", f"原因: {f['cause']}。起きる条件: {f['condition']}。"]
@@ -1834,9 +1864,64 @@ def render_github(result):
             body += ["", "直し方は2つあります。", f"- **全体での直し{'（おすすめ）' if fx.get('recommended') == 'systemic' else ''}**: {fx['systemic']}",
                      f"- **この PR での直し{'（おすすめ）' if fx.get('recommended', 'local') == 'local' else ''}**: {fx['local']}"]
         else:
-            body += ["", "<details><summary>直し方の案</summary>", "", fx["local"], "</details>"]
+            body += ["", f"直し方: {fx['local']}"]
+        if f.get("proof"):
+            body += ["", f"確かめ方: {proof_text(f['proof'])}"]
         body.append(f"\n<!-- monosashi:{f['id']} kind={f.get('kind', '')} -->")
-        comments.append({"path": f["file"], "line": f["line"], "side": "RIGHT", "body": "\n".join(body)})
+        place(f["file"], f["line"], "\n".join(body), f"{SEV[f['severity']][1]}: {f['title']}")
+    for h in waits + asks:
+        form = "はい／いいえ" if h["answer_form"] == "yes_no" else "／".join(h.get("choices", []))
+        tag = "決めてほしいこと（答えが出るまでマージを待ちます）" if h.get("blocking") else "答えてほしいこと（マージは止めません）"
+        body = [f"**{tag}: {h['question']}**（{form}。このコメントへの返信で答えてください）", "", f"AI が決められない理由: {h['reason']}"]
+        if h.get("after"):
+            body.append(f"答えた後: {h['after']}")
+        if h.get("material"):
+            body.append("材料: " + "、".join(h["material"][:3]))
+        place(h.get("file"), h.get("line"), "\n".join(body), f"{tag}: {h['question']}")
+    for x in result.get("suspicions") or []:
+        pr = x.get("proof") or {}
+        f_, l_ = split_loc((pr.get("loc") or [""])[0])
+        place(f_, l_, f"**疑ったが、問題なしとした点: {x['what']}**\n\n確かめたこと: {proof_text(pr)}\n\n問題なしとした理由: {x['why_ok']}",
+              f"疑ったが問題なし: {x['what']}", (pr.get("loc") or [])[1:])
+    d = result.get("design") or {}
+    if d.get("summary") and result["triage"].get("depth") not in ("skip", "light"):
+        rows = [r for part in ("decisions", "owners", "boundaries") for r in ((d.get("map") or {}).get(part) or [])]
+        f_, l_ = split_loc((rows[0].get("loc") or [""])[0]) if rows else ("", None)
+        body = [f"**全体の形**", "", clip(d["summary"]) + "。"]
+        fs = d.get("from_scratch") or {}
+        if isinstance(fs, dict) and fs.get("same") is False and fs.get("shape"):
+            body.append(f"最初から作るなら: {clip(fs['shape'])}（{clip(fs.get('reduces', ''))}）。")
+        alts = [x for r in rows for x in (r.get("loc") or [])] + [x.get("loc", "") for x in d.get("signals_checked") or []]
+        place(f_, l_, "\n".join(body), "全体の形", alts)
+    for r in result["rule_proposals"]:
+        f_, l_ = split_loc(r.get("diff_loc") or "")
+        body = f"**次から自動のチェックで止める案: {r['covers']}**（置き場所: {r['place']}）\n\n```\n{r['content']}\n```"
+        place(f_ if r.get("diff_loc") else None, l_, body, f"次から自動のチェックで止める案: {r['covers']}（{r['place']}）")
+
+    # 要約: 判定・理由・することだけ（本人の指摘: 長い1件の投稿は要点が分からない）
+    s = [f"### レビュー: {VERDICT_JA[result['verdict']]}", ""]
+    if musts:
+        s.append(clip(musts[0].get("impact") or musts[0]["symptom"]) + "。")
+    elif waits:
+        s.append(f"{clip(waits[0]['reason'])}ため、人の答えを待ちます。")
+    else:
+        k = result.get("key_fact") or {}
+        s.append(f"{clip(k.get('impact') or result['change'].get('summary') or '')}。{clip(k.get('why_ok') or '')}。".replace("。。", "。"))
+    s.append("")
+    s += [f"- [ ] {f['title']}（{loc(result, f['file'], f['line'])}）" for f in musts]
+    s += [f"- [ ] 決めてほしいこと: {h['question']}" for h in waits]
+    cov = result.get("coverage") or []
+    s.append(f"- 確かめた範囲: 変えた{len(cov)}ファイルすべて（詳しくは各行のコメント）")
+    if result["verdict"] == "pass":
+        rn = release_note(result)
+        if rn:
+            s.append(f"- 本番: {rn}")
+    s.append(f"- 見ていないこと: {clip(result['not_reviewed'][0])}" + (f" ほか{len(result['not_reviewed']) - 1}件" if len(result["not_reviewed"]) > 1 else ""))
+    if off:
+        s += ["", "<details>", f"<summary>行コメントにできなかった物（{len(off)}件。差分の外の行や、行の無いルール案）</summary>", ""]
+        for o in off:
+            s += o
+        s += ["</details>"]
     s += ["", "<!-- monosashi:run " + json.dumps(compact_run(result), ensure_ascii=False).replace("--", "- -") + " -->"]
     return {"summary": "\n".join(s) + "\n", "comments": comments}
 
@@ -1850,7 +1935,13 @@ def cmd_render(a):
     elif a.form == "agent":
         print(json.dumps(render_agent(result), ensure_ascii=False, indent=2))
     else:
-        print(json.dumps(render_github(result), ensure_ascii=False, indent=2))
+        cm = commentable_lines(a.dir, result["change"].get("base") or "main", result["change"].get("head_sha") or result["change"].get("head") or "HEAD") if a.dir else None
+        print(json.dumps(render_github(result, cm), ensure_ascii=False, indent=2))
+
+
+def posted_prev(result, posted):
+    """前回と同じ指摘で、PR にもう投稿された物の、今回の番号。"""
+    return {f["id"] for f in result["findings"] if f.get("previous_id") and f["previous_id"] in posted}
 
 
 def filter_posted(comments, findings, posted):
@@ -1867,7 +1958,10 @@ def cmd_post(a):
     result = load_json(a.result)
     if "verdict" not in result:
         fail("verdict がありません。先に validate を流してください")
-    gh = render_github(result)
+    cm = commentable_lines(a.dir, result["change"].get("base") or "main", result["change"].get("head_sha") or result["change"].get("head") or "HEAD") if a.dir else None
+    if cm is None:
+        print("注意: --dir（手元の repo）が無いので、差分の外の行かを確かめずに行コメントにします。外の行があると投稿が失敗します", file=sys.stderr)
+    gh = render_github(result, cm)
     posted = set()
     r = subprocess.run(["gh", "api", f"repos/{a.repo}/pulls/{a.pr}/comments?per_page=100"], capture_output=True, text=True)
     if r.returncode == 0:
@@ -1875,7 +1969,7 @@ def cmd_post(a):
             posted = {m.group(1) for c in json.loads(r.stdout) for m in [MARK.search(c.get("body") or "")] if m}
         except json.JSONDecodeError:
             pass
-    comments = filter_posted(gh["comments"], result["findings"], posted)
+    comments = [c for c in gh["comments"] if not any(f"<!-- monosashi:{p} " in c["body"] for p in posted_prev(result, posted))]
     payload = {"commit_id": result["change"].get("head_sha") or result["change"]["head"], "event": "COMMENT", "body": gh["summary"], "comments": comments}
     if not a.yes:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -2034,9 +2128,11 @@ def main(argv=None):
     d = sub.add_parser("render", help="結果を描き分ける")
     d.add_argument("result"); d.add_argument("--form", choices=["human", "agent", "github"], default="human")
     d.add_argument("--reader", choices=READERS, help="human の形の読み手。省略すると結果の reader")
+    d.add_argument("--dir", help="github の形で、行コメントを付けられる行を確かめる手元の repo")
     o = sub.add_parser("post", help="github の形を PR に投稿する")
     o.add_argument("result"); o.add_argument("--repo", required=True, help="owner/name"); o.add_argument("--pr", required=True)
     o.add_argument("--yes", action="store_true", help="本当に投稿する")
+    o.add_argument("--dir", help="行コメントを付けられる行を確かめる手元の repo（差分の外の行は要約に回す）")
     a = p.parse_args(argv)
     {"ruler": cmd_ruler, "triage": cmd_triage, "index": cmd_index, "validate": cmd_validate, "render": cmd_render,
      "post": cmd_post, "learn": cmd_learn, "save": cmd_save, "pr-rules": cmd_pr_rules}[a.cmd](a)

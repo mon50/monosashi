@@ -26,7 +26,8 @@ def result(**kw):
          "rule_proposals": [], "not_reviewed": ["実機での動き"],
          "coverage": [{"file": "src/a.ts", "checked": "全部読んだ", "result": "ok", "note": "確かめ済み"}],
          "pass_reasons": [claim("送る先と回数が仕様どおり", ["src/a.ts:3"])],
-         "key_fact": claim("送るのは確定のときだけ", ["src/a.ts:3", "src/b.ts:5"], 4, "試験『確定で1通』を動かして通った"),
+         "key_fact": dict(claim("送るのは確定のときだけ", ["src/a.ts:3", "src/b.ts:5"], 4, "試験『確定で1通』を動かして通った"),
+                          impact="本番では、確定のときに1通送るだけで、ほかの動きは変わらない", why_ok="送る条件と回数が仕様どおり"),
          "suspicions": [{"what": "2回送らないか", "why_ok": "1か所からしか呼ばない", "proof": claim("呼び出し元は1か所", ["src/a.ts:3"])},
                         {"what": "宛先が空のとき", "why_ok": "手前で止める", "proof": claim("空なら投げる", ["src/a.ts:2"])}],
          "design": {"summary": "送る判断は確定の処理だけにある", "map": {"decisions": [claim("確定のときだけ送る", ["src/a.ts:3"])]},
@@ -246,9 +247,41 @@ class Render(unittest.TestCase):
         self.assertEqual(a["fixes"], [])
 
     def test_github_no_approve(self):
-        g = m.render_github(result(findings=[finding()], verdict="block"))
-        self.assertEqual(len(g["comments"]), 1)
-        self.assertIn("マージ前に直すこと", g["summary"])
+        g = m.render_github(result(findings=[finding()], verdict="block", suspicions=[]))
+        self.assertEqual(len(g["comments"]), 2)  # 指摘と全体の形
+        self.assertIn("- [ ] 返金が2回", g["summary"])
+        self.assertNotIn("確かめた範囲（", g["summary"])
+
+    def test_github_summary_is_short_and_details_go_to_lines(self):
+        g = m.render_github(result(verdict="pass"))
+        body = g["summary"].split("<!-- monosashi:run")[0].strip().splitlines()
+        self.assertLessEqual(len(body), 8)
+        self.assertIn("確定のときに1通送るだけ", g["summary"])
+        kinds = [c["body"].split("\n")[0] for c in g["comments"]]
+        self.assertTrue(any("疑ったが、問題なし" in k for k in kinds))
+        self.assertTrue(any("全体の形" in k for k in kinds))
+
+    def test_github_off_diff_goes_to_summary(self):
+        g = m.render_github(result(findings=[finding()], verdict="block"), {"src/b.ts": {5}})
+        self.assertEqual(g["comments"], [])
+        self.assertIn("行コメントにできなかった物", g["summary"])
+        self.assertIn("マージ前に直す: 返金が2回", g["summary"])
+
+    def test_commentable_lines(self):
+        t = Rules()._repo({"src/a.ts": "".join(f"l{i}\n" for i in range(1, 21))})
+        g = lambda *a: subprocess.run(["git", "-C", t, *a], check=True, capture_output=True)
+        g("checkout", "-qb", "pr")
+        Path(t, "src/a.ts").write_text("".join(("X\n" if i == 10 else f"l{i}\n") for i in range(1, 21)))
+        g("commit", "-qam", "p")
+        cm = m.commentable_lines(t, "main", "pr")
+        self.assertEqual(sorted(cm["src/a.ts"]), list(range(7, 14)))
+
+    def test_pass_shows_impact_and_release(self):
+        out = m.render_human(result(verdict="pass", release={"ref": "v1.4", "changed_total": 5, "changed_released": 3}))
+        self.assertIn("- 本番への影響: 本番では、確定のときに1通送るだけで、ほかの動きは変わらない（比べた先 v1.4。変えた関数や型 5 個のうち、本番に出ている物 3 個）", out)
+        self.assertIn("- 問題ないと言える理由: 送る条件と回数が仕様どおり", out)
+        r = result(); r["key_fact"] = claim("x", ["src/a.ts:1"])
+        self.assertTrue(any("impact" in e for e in m.check_no_finding_evidence(r, DEFAULT)))
 
 
 if __name__ == "__main__":
