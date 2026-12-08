@@ -16,6 +16,32 @@
 
 ファイルを変えず、push もマージもしない。決めるのは人と、人が決めた仕組みである。
 
+## 入れ方
+
+repo を手元に置き、`skills/monosashi` を各ツールの skill の置き場所にリンクする。
+
+```bash
+git clone https://github.com/mon50/monosashi ~/src/monosashi
+
+# Claude Code（自分だけ）
+ln -s ~/src/monosashi/skills/monosashi ~/.claude/skills/monosashi
+
+# Codex（自分だけ）
+mkdir -p ~/.agents/skills && ln -s ~/src/monosashi/skills/monosashi ~/.agents/skills/monosashi
+```
+
+- チームで使うなら、repo の `.claude/skills/monosashi`（Claude Code）や `.agents/skills/monosashi`（Codex）に置く
+- 呼び方: Claude Code は `/monosashi`、Codex は `$monosashi`。「レビューして」と頼むだけでも使われる
+- 更新は `git -C ~/src/monosashi pull`
+- Python 3.9 以上が要る（標準ライブラリだけ）。GitHub への投稿には `gh` が要る
+
+### ツールごとの違い
+
+| | Claude Code | Codex |
+|---|---|---|
+| 読む設定 | `SKILL.md` の `allowed-tools`（スクリプトと読むだけの git を、確認なしで動かす） | `agents/openai.yaml`（画面に出す名前と、既定の頼み方） |
+| フルのコース | subagent を3つ起動して並べて見る | 同じ。Codex は頼まれたときだけ subagent を起動するので、SKILL.md がはっきり頼む。起動できないときは1つの文脈で順に見て、そのことを結果に書く |
+
 ## 設計思想
 
 12の原則と、その根拠は `docs/concept.md` にある。レビューの流れは `docs/flow.md`、ファイルの構成は `docs/structure.md` にある。

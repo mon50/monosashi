@@ -1,0 +1,6 @@
+interface:
+  display_name: "monosashi"
+  short_description: "変更をレビューし、機械・AI・人のどれが止めるかを返す"
+  default_prompt: "monosashi でこのブランチの変更（main...HEAD）をレビューしてください。ファイルは変えないでください。"
+policy:
+  allow_implicit_invocation: true
