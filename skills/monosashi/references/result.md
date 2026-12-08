@@ -35,6 +35,8 @@
 | `not_reviewed` | 判定に響く順に、見ていないこと | 人が「AI が見たはず」と思い込まないため |
 | `overview` | 2回目以降は必ず。PR 全体が目的にまだ合っているか、直し方が場当たりでないかを1〜3行 | 範囲を前回からの差分に絞っても、全体を見る目を落とさないため |
 | `previous` | 2回目以降は必ず。前回の指摘を `resolved`（直った）か `carried_over`（残っている）に、前回の同じ原因の場所を `systemic` に `{finding, loc, status: fixed か remaining}` で書く | 言われた所だけを直して、同じ原因のほかの場所が残るのを見落とさないため |
+| `round` / `round_basis` | `round` は triage の値を写す。`round_basis`（往復に数えたかの根拠）は `validate --triage` が写すので、自分では書かない | rebase で中身が変わらないのに往復が増え、上限で止まるのを防ぎ、その判断を後から確かめられるようにするため（2026-12-09） |
+| `human_answers` | 答えを待つ問いに人が答えたときだけ。`{decision, approved, by, at, text, source}`。下の「人の答えの写し方」に従う | 人が「よい」と答えた問いで、マージを止め続けないため（2026-12-09） |
 
 人が読む欄は短く書く（題は30字、症状・原因は200字、根拠の文は150字、動かしたものは100字、全体の形は200字など。上限は `validate` が確かめる）。commit のハッシュは書かない。何が変わったかで書く。
 
@@ -134,4 +136,23 @@
                 "why_ok": "期限の値と比べ方が前後で同じで、消した定数を使う所も残っていない" },
   "pass_reasons": [{ "claim": "消した定数を使う所が残っていない", "loc": ["src/booking/cancel.ts:3"], "level": 2 }]
 }
+```
+
+## 人の答えの写し方
+
+答えを待つ問い（`blocking: true`）に人が答えたら、`human_answers` に1問1件で写す。`validate` は、待つ問いすべてに認めた答え（`approved: true`）がそろったときだけ、判定を「人が決めるまで待つ」から外す。
+
+- **人が書いた場所から、そのまま写す。** 答えを作らない。要約しない。会話の流れから「認めたはず」と読み取らない。審査する側が答えを作れると、人が決める線が消えるため
+- `decision`: どの問いへの答えか（`human_decisions[].id`）。待つ問いと対応しない番号は落ちる
+- `by` と `at`: 答えた人の名前と、答えた日時（ISO 8601）。AI や Bot の名前は書けない
+- `text`: 答えの原文
+- `source`: 答えの出どころ。Orca なら `{"kind": "orca", "item": "<item の番号>", "event": "<event の番号>"}`、GitHub なら `{"kind": "github", "url": "<PR のコメントの URL>"}`。空なら落ちる。後から誰でも原文を開いて確かめられるようにするため
+- 認めなかった答え（`approved: false`）も写してよい。その問いは待つまま残る
+
+```json
+{"human_answers": [{
+  "decision": "H1", "approved": true, "by": "Sota", "at": "2026-12-09T10:12:00+09:00",
+  "text": "workflow の変更はこれでよいです",
+  "source": { "kind": "github", "url": "https://github.com/owner/name/pull/12#issuecomment-123456" }
+}]}
 ```

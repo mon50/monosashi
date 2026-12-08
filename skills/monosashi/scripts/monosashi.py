@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -799,6 +800,70 @@ def is_ancestor(repo, a, b):
     return r.returncode == 0
 
 
+def resolve_commit(repo, ref):
+    """ref を commit の名前にする。手元に無ければ origin から取ってみる（force push で消えた前回の head のため）。"""
+    for attempt in range(2):
+        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], capture_output=True, text=True)
+        if r.returncode == 0:
+            return r.stdout.strip(), attempt == 1
+        if attempt == 0:
+            try:
+                subprocess.run(["git", "-C", str(repo), "fetch", "--quiet", "--no-tags", "origin", ref],
+                               capture_output=True, text=True, timeout=30)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+    return None, False
+
+
+def own_patch_id(repo, base, head):
+    """base を除いた、この変更だけの差分の指紋。merge-base から head までを文脈行なしで出し、git patch-id --stable に通す。
+    行番号と文脈行を見ないので、base が進んだだけの rebase や、衝突を同じ中身に直しただけの rebase では変わらない。"""
+    mb = git(repo, "merge-base", base, head).strip()
+    diff = git(repo, "diff", "-U0", "--no-color", "--no-ext-diff", mb, head)
+    if not diff.strip():
+        return mb, ""
+    r = subprocess.run(["git", "-C", str(repo), "patch-id", "--stable"], input=diff, capture_output=True, text=True)
+    return mb, (r.stdout.split() or [""])[0]
+
+
+ROUND_HOW = "base を除いた差分（merge-base から head まで、文脈行なし）の git patch-id --stable を比べた"
+
+
+def round_basis(repo, base, prev_head, head):
+    """前回の head と今の head の中身が同じかを決め、その根拠を返す。同じなら往復の回数を増やさない。"""
+    out = {"counted": True, "how": ROUND_HOW, "previous_head": prev_head, "head": None}
+    cur, _ = resolve_commit(repo, head)
+    out["head"] = cur
+    if not prev_head:
+        out["note"] = "前回の結果に head が無いので、中身を比べられない。1往復に数えた"
+        return out
+    if not re.fullmatch(r"[0-9a-f]{7,40}", prev_head):
+        # HEAD やブランチの名前は、今の head を指してしまう。commit の番号のときだけ比べる
+        out["note"] = "前回の head が commit の番号でない（save を通していない結果）ので、中身を比べられない。1往復に数えた"
+        return out
+    ph, fetched = resolve_commit(repo, prev_head)
+    if not ph or not cur:
+        out["note"] = "前回の head が手元にも origin にも無いので、中身を比べられない。1往復に数えた"
+        return out
+    out["previous_head"] = ph
+    if fetched:
+        out["fetched_previous"] = True
+    try:
+        pmb, ppid = own_patch_id(repo, base, ph)
+        cmb, cpid = own_patch_id(repo, base, cur)
+    except RuntimeError as e:
+        out["note"] = f"差分を作れないので、1往復に数えた（{str(e)[:120]}）"
+        return out
+    out.update({"previous_base": pmb, "base": cmb, "previous_patch_id": ppid, "patch_id": cpid})
+    if ph == cur:
+        out.update({"counted": False, "note": "前回と同じ head。往復に数えない"})
+    elif ppid == cpid:
+        out.update({"counted": False, "note": "base を除いた差分が前回と同じ（rebase や base の取り込みだけ）。往復に数えない"})
+    else:
+        out["note"] = "base を除いた差分が前回と違う。1往復に数えた"
+    return out
+
+
 def numstat_rows(repo, rng, ruler):
     rows = []
     for line in git(repo, "diff", "--numstat", rng).splitlines():
@@ -853,9 +918,11 @@ def cmd_triage(a):
     rnd = 1
     prev, prev_src = find_previous(a.repo, a.head, a.previous, a.pr)
     since = None
+    basis = None
     if prev:
-        rnd = int(prev.get("round", 1)) + 1
         ph = prev.get("head")
+        basis = round_basis(a.repo, a.base, ph, a.head)
+        rnd = int(prev.get("round", 1)) + (1 if basis["counted"] else 0)
         if ph and is_ancestor(a.repo, ph, a.head):
             srows = [r for r in numstat_rows(a.repo, f"{ph}...{a.head}", ruler) if not r["skip"]]
             since = {"range": f"{ph}...{a.head}", "files": len(srows), "lines": sum(r["lines"] for r in srows), "per_file": srows}
@@ -868,7 +935,7 @@ def cmd_triage(a):
     reader, reader_why = guess_reader(ruler.get("reader", "auto"), authors, a.me or my_email(a.repo))
     out = {"range": rng, "files": len(reviewed), "lines": lines, "kinds": sorted(kinds),
            "commits": commits, "human_paths_hit": human_hits, "skipped_by_ruler": [r["path"] for r in rows if r["skip"]],
-           "round": rnd, "over_round_max": rnd > ruler.get("round_max", 3),
+           "round": rnd, "round_basis": basis, "over_round_max": rnd > ruler.get("round_max", 3),
            "suggested_depth": depth, "reasons": reasons,
            "reader": reader, "reader_reason": reader_why, "weakening_signals": signals,
            "guarantee_signals": guarantees, "guard_config": guard_config(a.repo, a.base),
@@ -1027,6 +1094,74 @@ REQ = {
 }
 
 
+GH_COMMENT_URL = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+/(?:pull|issues)/\d+"
+                            r"#(?:issuecomment-\d+|discussion_r\d+|pullrequestreview-\d+)$")
+NOT_HUMAN = re.compile(r"(\[bot\]$|^(claude|codex|monosashi|review|reviewer|orchestrator|ai|bot|agent)$)", re.I)
+
+
+def answered(result):
+    """人が認めた（approved: true）答えのある、待つ問いの id。"""
+    return {x.get("decision") for x in result.get("human_answers") or [] if isinstance(x, dict) and x.get("approved") is True}
+
+
+def waiting(result):
+    """答えを待つ問いのうち、まだ人が認めていない物。判定と表示は、これで「待つ」を決める。"""
+    done = answered(result)
+    return [h for h in result.get("human_decisions", []) if h.get("blocking") and h.get("id") not in done]
+
+
+def check_human_answers(result):
+    """人の答え（human_answers）が、人が書いた場所から写した物として形がそろっているか。
+    審査する側が自分で答えを作れないよう、出どころ（Orca の item と event、または PR のコメントの URL）を必ず求める。"""
+    errs = []
+    ans = result.get("human_answers")
+    if ans is None:
+        return errs
+    if not isinstance(ans, list):
+        return ["human_answers は配列で書いてください"]
+    blocking = {h.get("id") for h in result.get("human_decisions", []) if h.get("blocking")}
+    seen = set()
+    for i, x in enumerate(ans):
+        name = f"human_answers[{i}]"
+        if not isinstance(x, dict):
+            errs.append(f"{name}: {{decision, approved, by, at, text, source}} の形で書いてください")
+            continue
+        for k in ("decision", "by", "at", "text"):
+            if not isinstance(x.get(k), str) or not x[k].strip():
+                errs.append(f"{name} に {k} がありません")
+        if not isinstance(x.get("approved"), bool):
+            errs.append(f"{name}: approved（人が認めたか）を true か false で書いてください")
+        d = x.get("decision")
+        if d and d not in blocking:
+            errs.append(f"{name}: decision（{d}）が、答えを待つ問い（blocking が true の human_decisions）のどれとも対応しません")
+        if d in seen:
+            errs.append(f"{name}: {d} への答えが2つあります。最後の答えだけを書いてください")
+        seen.add(d)
+        if isinstance(x.get("by"), str) and NOT_HUMAN.search(x["by"].strip()):
+            errs.append(f"{name}: by（{x['by']}）は人の名前にしてください。AI や Bot の答えは人の答えになりません")
+        at = x.get("at")
+        if isinstance(at, str) and at.strip():
+            try:
+                datetime.fromisoformat(at.strip().replace("Z", "+00:00"))
+            except ValueError:
+                errs.append(f"{name}: at は日時（ISO 8601。例 2026-12-09T10:00:00+09:00）で書いてください")
+        src = x.get("source")
+        if not isinstance(src, dict) or not src:
+            errs.append(f"{name}: source（答えの出どころ）がありません。人が書いた場所を、Orca の item と event か、PR のコメントの URL で書いてください")
+            continue
+        kind = src.get("kind")
+        if kind == "orca":
+            for k in ("item", "event"):
+                if not str(src.get(k) or "").strip():
+                    errs.append(f"{name}: source.kind が orca なら、source.{k}（番号）を書いてください")
+        elif kind == "github":
+            if not GH_COMMENT_URL.match(str(src.get("url") or "")):
+                errs.append(f"{name}: source.url は PR のコメントの URL（https://github.com/owner/name/pull/12#issuecomment-123 など）で書いてください")
+        else:
+            errs.append(f"{name}: source.kind は orca か github のどちらか")
+    return errs
+
+
 def check(result, ruler, triage=None):
     errs, warns = [], []
     for k in ["version", "change", "triage", "findings", "human_decisions", "rule_proposals", "not_reviewed"]:
@@ -1082,6 +1217,9 @@ def check(result, ruler, triage=None):
         errs.append(f"小さな改善が {nits} 件あり、上限 {ruler.get('nit_max')} を超えています")
     if triage and triage.get("human_paths_hit") and not any(h.get("reason_kind") == "human_required_path" for h in result["human_decisions"]):
         errs.append("人が見ると決めた場所に触れたのに、その理由で人に渡す項目がありません: " + ", ".join(triage["human_paths_hit"]))
+    errs += check_human_answers(result)
+    if triage and isinstance(triage.get("round"), int) and isinstance(result.get("round"), int) and result["round"] != triage["round"]:
+        errs.append(f"round（{result['round']}）が triage の round（{triage['round']}）と違います。triage の値を写してください")
     errs += check_course(result["triage"], triage)
     errs += check_coverage(result, ruler, triage)
     errs += check_previous(result, triage)
@@ -1181,7 +1319,7 @@ def check_no_finding_evidence(result, ruler):
         if not x.get("what") or not x.get("why_ok"):
             errs.append(f"suspicions[{i}] に what（何を疑ったか）と why_ok（なぜ問題ないか）を書いてください")
         errs += check_claim(x.get("proof"), f"suspicions[{i}].proof")
-    passing = not any(h.get("blocking") for h in result.get("human_decisions", []))
+    passing = not waiting(result)
     if passing and depth != "skip":
         if not result.get("key_fact"):
             errs.append("マージしてよい判定になります。key_fact（安全と言える決め手の事実を1つ。どの段まで確かめたか）を書いてください")
@@ -1320,7 +1458,7 @@ def check_coverage(result, ruler, triage):
             if c.get("file") in need and not isinstance(c.get("callers_seen"), int):
                 errs.append(f"coverage（{c['file']}）: 索引では呼び出し元が {need[c['file']]} か所あります。callers_seen（見た数）を書いてください")
     blocks = set(ruler.get("block_on", ["must_fix"]))
-    passing = not any(f.get("severity") in blocks for f in result.get("findings", [])) and not any(h.get("blocking") for h in result.get("human_decisions", []))
+    passing = not any(f.get("severity") in blocks for f in result.get("findings", [])) and not waiting(result)
     if passing and not result.get("pass_reasons"):
         errs.append("マージしてよい判定になります。pass_reasons（マージしてよい理由。何を確かめて、なぜ問題ないか）を1つ以上書いてください")
     return errs
@@ -1446,11 +1584,12 @@ def apply_learnings(result, learnings):
 
 
 def verdict_of(result, ruler):
-    """止める指摘があれば block。答えが出るまで待つ問い（blocking）があれば needs_human。添えるだけの問いは判定を変えない。"""
+    """止める指摘があれば block。答えが出るまで待つ問い（blocking）に、人が認めた答え（human_answers）がそろっていなければ needs_human。
+    添えるだけの問いは判定を変えない。"""
     block_on = set(ruler.get("block_on", ["must_fix"]))
     if any(f.get("severity") in block_on for f in result.get("findings", [])):
         return "block"
-    if any(h.get("blocking") for h in result.get("human_decisions", [])):
+    if waiting(result):
         return "needs_human"
     return "pass"
 
@@ -1483,6 +1622,10 @@ def cmd_validate(a):
         syms = triage["index"].get("symbols", [])
         result["release"] = {"ref": triage["index"].get("release_ref"), "how": triage["index"].get("release_how"),
                              "changed_total": len(syms), "changed_released": sum(1 for e in syms if e.get("released"))}
+    if triage and isinstance(triage.get("round"), int):
+        result["round"] = triage["round"]
+        if triage.get("round_basis"):
+            result["round_basis"] = triage["round_basis"]
     apply_learnings(result, ruler.get("learnings", []))
     result["verdict"] = verdict_of(result, ruler)
     Path(a.result).write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -1507,7 +1650,7 @@ def conclusion(result, reader):
     """結論の見出しと、その下の1行。読み手が今することを先に書く。"""
     v = result["verdict"]
     musts = [f for f in result["findings"] if f["severity"] == "must_fix"]
-    waits = [h for h in result["human_decisions"] if h.get("blocking")]
+    waits = waiting(result)
     asks = [h for h in result["human_decisions"] if not h.get("blocking")]
     head = {"block": "このままではマージできません", "needs_human": "人が決めるまでマージを待ちます", "pass": "マージしてよいです"}[v]
     if v == "pass" and result["triage"].get("depth") in ("skip", "light"):
@@ -1615,6 +1758,27 @@ def question_block(i, h, n, result):
     return out + [""]
 
 
+def answer_source(x):
+    src = x.get("source") or {}
+    if src.get("kind") == "github":
+        return f"[PR のコメント]({src.get('url')})"
+    return f"Orca の item {src.get('item')}・event {src.get('event')}"
+
+
+def answers_block(result):
+    """人が決めたこと。どの問いに、誰が、いつ、何と答えたかを、出どころつきで見せる。"""
+    qs = {h.get("id"): h for h in result.get("human_decisions", [])}
+    ans = result.get("human_answers") or []
+    if not ans:
+        return []
+    out = [f"### 人が決めたこと（{len(ans)}件）", ""]
+    for x in ans:
+        q = qs.get(x.get("decision"), {}).get("question", x.get("decision"))
+        mark = "認めた" if x.get("approved") else "認めなかった"
+        out.append(f"- {q} — {x.get('by')} が{mark}（{x.get('at')}、{answer_source(x)}）。答え: 「{clip(x.get('text') or '')}」")
+    return out + [""]
+
+
 def coverage_block(result, n):
     cov = result.get("coverage") or []
     out = ["### 確かめた範囲", ""]
@@ -1666,7 +1830,7 @@ def render_human(result, reader=None):
     order = sorted(result["findings"], key=lambda f: list(SEV).index(f["severity"]))
     musts = [f for f in order if f["severity"] == "must_fix"]
     minors = [f for f in order if f["severity"] != "must_fix"]
-    waits = [h for h in result["human_decisions"] if h.get("blocking")]
+    waits = waiting(result)
     asks = [h for h in result["human_decisions"] if not h.get("blocking")]
     rules = result["rule_proposals"]
     hidden_minor = max(0, len(minors) - minor_max) if minor_max is not None else 0
@@ -1688,6 +1852,7 @@ def render_human(result, reader=None):
         out += [f"### 決めてほしいこと（{len(waits)}件。答えが出るまでマージを待ちます）", ""]
         for h in waits:
             i += 1; out += question_block(i, h, n, result)
+    out += answers_block(result)
     if result["verdict"] == "pass" and (result.get("pass_reasons") or result.get("key_fact")):
         out += ["### マージしてよい理由", ""] + pass_lines(result)
         out += [f"- {proof_text(x)}" for x in result.get("pass_reasons") or []] + [""]
@@ -1773,7 +1938,8 @@ def render_agent(result):
                    "check": f.get("proof"), "previous_id": f.get("previous_id")}
                   for f in result["findings"] if f["severity"] != "nit"],
         "wait_for_human": [{"id": h["id"], "question": h["question"], "agent_action": "wait_for_human"}
-                           for h in result["human_decisions"] if h.get("blocking")],
+                           for h in waiting(result)],
+        "human_answers": result.get("human_answers", []),
         "ask_human": [{"id": h["id"], "question": h["question"], "agent_action": "ask_without_waiting"}
                       for h in result["human_decisions"] if not h.get("blocking")],
         "rule_proposals": [r for r in result["rule_proposals"] if not r.get("policy")],
@@ -1836,7 +2002,7 @@ def pass_lines(result):
 def render_github(result, commentable=None):
     """PR には何人もが来るので、読み手は別のレビュー者に決めて書く。要約は短くし、中身は行コメントに置く。"""
     musts = [f for f in result["findings"] if f["severity"] == "must_fix"]
-    waits = [h for h in result["human_decisions"] if h.get("blocking")]
+    waits = waiting(result)
     asks = [h for h in result["human_decisions"] if not h.get("blocking")]
     comments, off = [], []
 
@@ -1910,6 +2076,9 @@ def render_github(result, commentable=None):
     s.append("")
     s += [f"- [ ] {f['title']}（{loc(result, f['file'], f['line'])}）" for f in musts]
     s += [f"- [ ] 決めてほしいこと: {h['question']}" for h in waits]
+    qs = {h.get("id"): h.get("question") for h in result["human_decisions"]}
+    s += [f"- [x] 人が決めたこと: {qs.get(x.get('decision'), x.get('decision'))} — {x.get('by')} が{'認めた' if x.get('approved') else '認めなかった'}（{answer_source(x)}）"
+          for x in result.get("human_answers") or []]
     cov = result.get("coverage") or []
     s.append(f"- 確かめた範囲: 変えた{len(cov)}ファイルすべて（詳しくは各行のコメント）")
     if result["verdict"] == "pass":

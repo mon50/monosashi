@@ -765,3 +765,194 @@ class Design(unittest.TestCase):
         sig = m.design_signals(t, "main", "pr")
         self.assertEqual([x["name"] for x in sig if x["kind"] == "new_state"], ["overrides"])
         self.assertEqual([x for x in sig if x["kind"] == "forwarding_layer"], [])
+
+
+SCRIPT = str(ROOT / "skills/monosashi/scripts/monosashi.py")
+
+
+def sh(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+class RebaseRound(unittest.TestCase):
+    """中身が同じ rebase を、往復の1回に数えない（dot-documents #10・#13 で上限を超えて止まった）。"""
+
+    def setUp(self):
+        self.repo = Path(tempfile.mkdtemp())
+        sh(self.repo, "init", "-q", "-b", "main")
+        sh(self.repo, "config", "user.email", "t@example.com"); sh(self.repo, "config", "user.name", "t")
+        (self.repo / "README.md").write_text("# 題\n\n一覧:\n- a\n", encoding="utf-8")
+        (self.repo / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "init")
+        sh(self.repo, "checkout", "-qb", "feat")
+        (self.repo / "README.md").write_text("# 題\n\n一覧:\n- a\n- feat\n", encoding="utf-8")
+        (self.repo / "app.py").write_text("def f():\n    return 2\n", encoding="utf-8")
+        sh(self.repo, "commit", "-qam", "feat")
+        self.old_head = sh(self.repo, "rev-parse", "HEAD")
+        # base が README の同じ所を変える。rebase で衝突し、PR の行を残す形に直す
+        sh(self.repo, "checkout", "-q", "main")
+        (self.repo / "README.md").write_text("# 題\n\n一覧:\n- a\n- main\n", encoding="utf-8")
+        sh(self.repo, "commit", "-qam", "main moves")
+        sh(self.repo, "checkout", "-q", "feat")
+
+    def rebase_resolving(self):
+        r = subprocess.run(["git", "-C", str(self.repo), "rebase", "-q", "main"], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)  # README が衝突する
+        (self.repo / "README.md").write_text("# 題\n\n一覧:\n- a\n- main\n- feat\n", encoding="utf-8")
+        sh(self.repo, "add", "README.md")
+        subprocess.run(["git", "-C", str(self.repo), "-c", "core.editor=true", "rebase", "--continue"], check=True, capture_output=True)
+        return sh(self.repo, "rev-parse", "HEAD")
+
+    def triage(self, prev_round):
+        p = self.repo.parent / f"prev-{self.repo.name}.json"
+        p.write_text(json.dumps({"round": prev_round, "head": self.old_head, "findings": []}))
+        out = subprocess.run([sys.executable, SCRIPT, "triage", "--repo", str(self.repo), "--base", "main", "--previous", str(p)],
+                             capture_output=True, text=True, env=dict(os.environ, MONOSASHI_HOME=tempfile.mkdtemp()))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def test_same_content_rebase_is_not_counted(self):
+        new_head = self.rebase_resolving()
+        self.assertNotEqual(new_head, self.old_head)
+        t = self.triage(3)
+        self.assertEqual(t["round"], 3)
+        self.assertFalse(t["over_round_max"])
+        b = t["round_basis"]
+        self.assertFalse(b["counted"])
+        self.assertEqual((b["previous_head"], b["head"]), (self.old_head, new_head))
+        self.assertEqual(b["previous_patch_id"], b["patch_id"])
+        self.assertNotEqual(b["previous_base"], b["base"])
+
+    def test_changed_content_is_counted(self):
+        self.rebase_resolving()
+        (self.repo / "app.py").write_text("def f():\n    return 3\n", encoding="utf-8")
+        sh(self.repo, "commit", "-qam", "fix")
+        t = self.triage(3)
+        self.assertEqual(t["round"], 4)
+        self.assertTrue(t["over_round_max"])
+        self.assertTrue(t["round_basis"]["counted"])
+        self.assertNotEqual(t["round_basis"]["previous_patch_id"], t["round_basis"]["patch_id"])
+
+    def test_same_head_is_not_counted(self):
+        b = m.round_basis(str(self.repo), "main", self.old_head, "HEAD")
+        self.assertFalse(b["counted"])
+
+    def test_unknown_previous_head_is_counted(self):
+        b = m.round_basis(str(self.repo), "main", "0" * 40, "HEAD")
+        self.assertTrue(b["counted"])
+        self.assertIn("比べられない", b["note"])
+
+    def test_symbolic_previous_head_is_counted(self):
+        b = m.round_basis(str(self.repo), "main", "HEAD", "HEAD")
+        self.assertTrue(b["counted"])
+
+    def test_validate_copies_round_basis(self):
+        self.rebase_resolving()
+        t = self.triage(2)
+        tp = self.repo.parent / f"tri-{self.repo.name}.json"; tp.write_text(json.dumps(t, ensure_ascii=False))
+        cov = [{"file": f, "checked": "全部読んだ", "result": "ok", "note": "確かめ済み"} for f in ("README.md", "app.py")]
+        r = result(overview="目的に合っている", previous={"resolved": [], "carried_over": [], "systemic": []}, round=2,
+                   triage={"depth": t["suggested_depth"], "reason": "小さい"}, coverage=cov)
+        rp = self.repo.parent / f"res-{self.repo.name}.json"; rp.write_text(json.dumps(r, ensure_ascii=False))
+        out = subprocess.run([sys.executable, SCRIPT, "validate", str(rp), "--triage", str(tp)], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        saved = json.loads(rp.read_text(encoding="utf-8"))
+        self.assertEqual(saved["round"], 2)
+        self.assertFalse(saved["round_basis"]["counted"])
+
+    def test_round_must_match_triage(self):
+        errs, _ = m.check(result(round=3), DEFAULT, {"round": 2})
+        self.assertTrue(any("triage の round" in e for e in errs))
+
+
+def wait_q(i="H1", kind="human_required_path"):
+    return {"id": i, "question": "workflow の変更を入れてよいか", "answer_form": "yes_no", "reason_kind": kind,
+            "reason": "人が見ると決めた場所", "blocking": True, "material": [".github/workflows/ci.yml:3"]}
+
+
+def answer(i="H1", **kw):
+    a = {"decision": i, "approved": True, "by": "Sota", "at": "2026-12-09T10:12:00+09:00", "text": "よいです",
+         "source": {"kind": "orca", "item": "item_12", "event": "34"}}
+    a.update(kw)
+    return a
+
+
+class HumanAnswers(unittest.TestCase):
+    """needs_human の問いに人が答えたら、出どころつきで結果に写し、validate が判定を変える。"""
+
+    def test_without_answers_is_unchanged(self):
+        r = result(human_decisions=[wait_q()])
+        self.assertEqual(m.check(r, DEFAULT)[0], [])
+        self.assertEqual(m.verdict_of(r, DEFAULT), "needs_human")
+
+    def test_approved_answer_allows_pass(self):
+        r = result(human_decisions=[wait_q()], human_answers=[answer()])
+        self.assertEqual(m.check(r, DEFAULT)[0], [])
+        self.assertEqual(m.verdict_of(r, DEFAULT), "pass")
+
+    def test_github_source(self):
+        r = result(human_decisions=[wait_q()], human_answers=[answer(source={"kind": "github", "url": "https://github.com/mon50/x/pull/10#issuecomment-123"})])
+        self.assertEqual(m.check(r, DEFAULT)[0], [])
+        bad = result(human_decisions=[wait_q()], human_answers=[answer(source={"kind": "github", "url": "https://example.com/x"})])
+        self.assertTrue(any("source.url" in e for e in m.check(bad, DEFAULT)[0]))
+
+    def test_every_waiting_question_needs_an_answer(self):
+        r = result(human_decisions=[wait_q("H1"), wait_q("H2", "not_converging")], human_answers=[answer("H1")])
+        self.assertEqual(m.check(r, DEFAULT)[0], [])
+        self.assertEqual(m.verdict_of(r, DEFAULT), "needs_human")
+        r["human_answers"].append(answer("H2"))
+        self.assertEqual(m.verdict_of(r, DEFAULT), "pass")
+
+    def test_rejected_answer_keeps_waiting(self):
+        r = result(human_decisions=[wait_q()], human_answers=[answer(approved=False, text="だめです")])
+        self.assertEqual(m.check(r, DEFAULT)[0], [])
+        self.assertEqual(m.verdict_of(r, DEFAULT), "needs_human")
+
+    def test_bad_answers_fail(self):
+        cases = {
+            "source": answer(source={}),
+            "source.event": answer(source={"kind": "orca", "item": "item_12", "event": ""}),
+            "対応しません": answer("H9"),
+            "text": answer(text=""),
+            "by": answer(by="Claude"),
+            "at": answer(at="きのう"),
+            "approved": answer(approved="yes"),
+            "kind": answer(source={"kind": "slack", "url": "x"}),
+        }
+        for want, a in cases.items():
+            errs, _ = m.check(result(human_decisions=[wait_q()], human_answers=[a]), DEFAULT)
+            self.assertTrue(any(want in e for e in errs), (want, errs))
+        missing = answer(); del missing["source"]
+        errs, _ = m.check(result(human_decisions=[wait_q()], human_answers=[missing]), DEFAULT)
+        self.assertTrue(any("source" in e for e in errs))
+
+    def test_answer_to_advisory_question_fails(self):
+        q = dict(wait_q(), blocking=False, reason_kind="scope_decision")
+        errs, _ = m.check(result(human_decisions=[q], human_answers=[answer()]), DEFAULT)
+        self.assertTrue(any("対応しません" in e for e in errs))
+
+    def test_duplicate_answer_fails(self):
+        errs, _ = m.check(result(human_decisions=[wait_q()], human_answers=[answer(), answer()]), DEFAULT)
+        self.assertTrue(any("2つ" in e for e in errs))
+
+    def test_validate_cli_and_render(self):
+        d = Path(tempfile.mkdtemp())
+        p = d / "r.json"; p.write_text(json.dumps(result(human_decisions=[wait_q()], human_answers=[answer()]), ensure_ascii=False))
+        out = subprocess.run([sys.executable, SCRIPT, "validate", str(p)], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout)["verdict"], "pass")
+        r = json.loads(p.read_text(encoding="utf-8"))
+        h = m.render_human(r)
+        self.assertIn("人が決めたこと", h)
+        self.assertIn("Orca の item item_12・event 34", h)
+        self.assertNotIn("決めてほしいこと", h)
+        g = m.render_github(r)["summary"]
+        self.assertIn("- [x] 人が決めたこと", g)
+        self.assertEqual(m.render_agent(r)["wait_for_human"], [])
+
+    def test_validate_cli_rejects_answer_without_source(self):
+        d = Path(tempfile.mkdtemp())
+        p = d / "r.json"; p.write_text(json.dumps(result(human_decisions=[wait_q()], human_answers=[answer(source={"kind": "orca"})]), ensure_ascii=False))
+        out = subprocess.run([sys.executable, SCRIPT, "validate", str(p)], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("source.item", out.stderr)

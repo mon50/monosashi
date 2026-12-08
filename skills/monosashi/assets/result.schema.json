@@ -60,6 +60,52 @@
       "type": "integer",
       "minimum": 1
     },
+    "round_basis": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "往復を数えたかの根拠。validate が triage から写す。前回の head と今の head の、base を除いた差分を比べる",
+      "properties": {
+        "counted": {
+          "type": "boolean",
+          "description": "false なら、前回と中身が同じなので往復に数えていない"
+        },
+        "how": {
+          "type": "string"
+        },
+        "previous_head": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "head": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previous_base": {
+          "type": "string"
+        },
+        "base": {
+          "type": "string"
+        },
+        "previous_patch_id": {
+          "type": "string"
+        },
+        "patch_id": {
+          "type": "string"
+        },
+        "fetched_previous": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
     "ruler": {
       "type": "object"
     },
@@ -319,6 +365,69 @@
           "blocking": {
             "type": "boolean",
             "description": "true: 答えが出るまでマージを待つ。false: 添えるだけの問いで、判定を変えない"
+          }
+        }
+      }
+    },
+    "human_answers": {
+      "type": "array",
+      "description": "答えを待つ問いへの、人の答え。人が書いた場所からそのまま写す。審査する側が作ってはいけない。認めた答えが待つ問いすべてにそろったときだけ、判定は needs_human から外れる",
+      "items": {
+        "type": "object",
+        "required": [
+          "decision",
+          "approved",
+          "by",
+          "at",
+          "text",
+          "source"
+        ],
+        "properties": {
+          "decision": {
+            "type": "string",
+            "pattern": "^H[0-9]+$",
+            "description": "どの問い（human_decisions[].id、blocking が true の物）への答えか"
+          },
+          "approved": {
+            "type": "boolean",
+            "description": "人が認めたか。false なら待つ問いのまま"
+          },
+          "by": {
+            "type": "string",
+            "description": "決めた人の名前。AI や Bot の名前は書けない"
+          },
+          "at": {
+            "type": "string",
+            "description": "答えた日時（ISO 8601）"
+          },
+          "text": {
+            "type": "string",
+            "description": "答えの原文。要約せずにそのまま写す"
+          },
+          "source": {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "description": "答えの出どころ。Orca なら item と event の番号、GitHub なら PR のコメントの URL",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "orca",
+                  "github"
+                ]
+              },
+              "item": {
+                "type": "string"
+              },
+              "event": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https://github\\.com/"
+              }
+            }
           }
         }
       }
