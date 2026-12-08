@@ -13,14 +13,24 @@ import monosashi as m  # noqa: E402
 DEFAULT = json.loads((ROOT / "skills/monosashi/assets/config.default.json").read_text())
 
 
+def claim(text, loc, level=2, run=None):
+    c = {"claim": text, "loc": loc, "level": level}
+    if run:
+        c["run"] = run
+    return c
+
+
 def result(**kw):
     r = {"version": "1", "change": {"base": "main", "head": "abc1234", "purpose": "予約の確認メールを送る"},
          "triage": {"depth": "standard", "reason": "ふだんの大きさ"}, "findings": [], "human_decisions": [],
          "rule_proposals": [], "not_reviewed": ["実機での動き"],
          "coverage": [{"file": "src/a.ts", "checked": "全部読んだ", "result": "ok", "note": "確かめ済み"}],
-         "pass_reasons": ["送る先と回数を src/a.ts:3 で確かめた"],
-         "suspicions": [{"what": "2回送らないか", "checked": "呼び出し元を見た", "why_ok": "1か所からしか呼ばない", "loc": "src/a.ts:3"},
-                        {"what": "宛先が空のとき", "checked": "読んだ", "why_ok": "手前で止める", "loc": "src/a.ts:2"}]}
+         "pass_reasons": [claim("送る先と回数が仕様どおり", ["src/a.ts:3"])],
+         "key_fact": claim("送るのは確定のときだけ", ["src/a.ts:3", "src/b.ts:5"], 4, "試験『確定で1通』を動かして通った"),
+         "suspicions": [{"what": "2回送らないか", "why_ok": "1か所からしか呼ばない", "proof": claim("呼び出し元は1か所", ["src/a.ts:3"])},
+                        {"what": "宛先が空のとき", "why_ok": "手前で止める", "proof": claim("空なら投げる", ["src/a.ts:2"])}],
+         "design": {"summary": "送る判断は確定の処理だけにある", "map": {"decisions": [claim("確定のときだけ送る", ["src/a.ts:3"])]},
+                    "from_scratch": {"same": True}}}
     r.update(kw)
     return r
 
@@ -28,7 +38,8 @@ def result(**kw):
 def finding(sev="must_fix", file="src/a.ts", line=3, **kw):
     f = {"id": "F1", "question": "breaks", "severity": sev, "file": file, "line": line, "title": "返金が2回",
          "symptom": "返金が2回行われる", "cause": "確かめていない", "condition": "2度押し", "fix": {"local": "確かめる"},
-         "impact": "利用者に2回返金される", "verified_by": "読んで確かめた"}
+         "impact": "利用者に2回返金される",
+         "proof": claim("2度押しで返金が2回呼ばれる", ["src/a.ts:3", "src/b.ts:5"], 3)}
     f.update(kw)
     return f
 
@@ -118,8 +129,8 @@ class Check(unittest.TestCase):
         self.assertEqual(m.check(result(findings=[finding(cause="色 #a1b2c3d を使う")]), DEFAULT)[0], [])
 
     def test_long_text_is_error(self):
-        errs, _ = m.check(result(findings=[finding(verified_by="あ" * 101)]), DEFAULT)
-        self.assertTrue(any("verified_by" in e for e in errs))
+        errs, _ = m.check(result(findings=[finding(proof=claim("あ" * 151, ["src/a.ts:3", "src/b.ts:5"], 3))]), DEFAULT)
+        self.assertTrue(any("claim が 151" in e for e in errs))
 
     def test_raise_needs_reason(self):
         tri = {"suggested_depth": "light"}
@@ -257,9 +268,13 @@ class NewChecks(unittest.TestCase):
         self.assertEqual(r["ignored"][0]["key"], "skip_paths")
         self.assertEqual(m.merge_ruler(DEFAULT, {}, {"skip_paths": ["scripts/", "docs/"]}, {"skip_paths": ["docs/"]})["skip_paths"], ["docs/"])
 
-    def test_must_needs_verified_by(self):
-        f = finding(); del f["verified_by"]
-        self.assertTrue(any("verified_by" in e for e in m.check(result(findings=[f]), DEFAULT)[0]))
+    def test_must_needs_proof(self):
+        f = finding(); del f["proof"]
+        self.assertTrue(any("proof" in e for e in m.check(result(findings=[f]), DEFAULT)[0]))
+        weak = finding(proof=claim("読んだ", ["src/a.ts:3"]))  # must_fix に段2は足りない
+        self.assertTrue(any("段3以上" in e for e in m.check(result(findings=[weak]), DEFAULT)[0]))
+        old = finding(verified_by="読んで確かめた")
+        self.assertTrue(any("0.11.0" in e for e in m.check(result(findings=[old]), DEFAULT)[0]))
 
     def test_blocking_needs_material(self):
         h = {"id": "H1", "question": "q", "answer_form": "yes_no", "reason_kind": "value_judgment", "reason": "r", "blocking": True}
@@ -602,9 +617,9 @@ class Rules(unittest.TestCase):
         self.assertEqual(m.check_rules_read(ok, tri), [])
 
     def test_no_finding_evidence(self):
-        errs = m.check_no_finding_evidence(result(suspicions=[], pass_reasons=["問題は見つからなかった"]), DEFAULT)
-        self.assertEqual(len(errs), 2)
-        light = result(triage={"depth": "light", "reason": "小さい"}, suspicions=result()["suspicions"][:1], pass_reasons=["試験を動かして通った"])
+        errs = m.check_no_finding_evidence(result(suspicions=[], pass_reasons=["問題は見つからなかった"], key_fact=None), DEFAULT)
+        self.assertEqual(len(errs), 3)  # 根拠の形でない理由、疑った点が無い、決め手が無い
+        light = result(triage={"depth": "light", "reason": "小さい"}, suspicions=result()["suspicions"][:1])
         self.assertEqual(m.check_no_finding_evidence(light, DEFAULT), [])
         self.assertEqual(m.check_no_finding_evidence(result(findings=[finding()], suspicions=[]), DEFAULT), [])
 
@@ -615,3 +630,105 @@ class Rules(unittest.TestCase):
         self.assertTrue(out.startswith("## 結論: マージしてよいです（差分と、直接呼ぶ所までを見た範囲で）"))
         self.assertIn("### 疑ったが、問題なしとした点", out)
         self.assertIn("読んだ決まり: 1件", out)
+
+
+class Claims(unittest.TestCase):
+    def test_levels(self):
+        self.assertEqual(m.check_claim(claim("x", ["src/a.ts:1"]), "c"), [])
+        self.assertTrue(any("段1" in e for e in m.check_claim(claim("x", ["src/a.ts:1"], 1), "c")))
+        self.assertTrue(any("2つ以上" in e for e in m.check_claim(claim("x", ["src/a.ts:1"], 3), "c")))
+        self.assertTrue(any("run" in e for e in m.check_claim(claim("x", ["src/a.ts:1", "src/b.ts:2"], 4), "c")))
+        self.assertEqual(m.check_claim(claim("x", ["src/a.ts:1", "src/b.ts:2"], 4, "試験を動かした"), "c"), [])
+        self.assertTrue(any("file:line" in e for e in m.check_claim(claim("x", ["src/a.ts"]), "c")))
+        self.assertTrue(m.check_claim("文字だけ", "c"))
+
+    def test_claim_locs_exist(self):
+        t = Rules()._repo({"src/a.ts": "1\n2\n3\n"})
+        r = result(change={"base": "main", "head": "main", "purpose": "x"},
+                   key_fact=claim("x", ["src/a.ts:3", "src/nope.ts:1"], 3))
+        errs = m.check_lines(r, t)
+        self.assertTrue(any("src/nope.ts" in e for e in errs))
+        self.assertFalse(any("src/a.ts" in e and "行しか" in e for e in errs))
+        r["key_fact"] = claim("x", ["src/a.ts:9"])
+        self.assertTrue(any("3 行しか" in e for e in m.check_lines(r, t)))
+
+    def test_render_key_fact_and_proof(self):
+        out = m.render_human(result(verdict="pass"))
+        self.assertIn("- 決め手: 送るのは確定のときだけ（動かして確かめた。試験『確定で1通』を動かして通った）", out)
+        self.assertIn("- 送る先と回数が仕様どおり（行を示した）", out)
+        blk = m.render_human(result(verdict="block", findings=[finding()]))
+        self.assertIn("確かめ方: 2度押しで返金が2回呼ばれる（道筋をたどった）", blk)
+
+
+class Design(unittest.TestCase):
+    def test_required_by_depth(self):
+        r = result(design=None)
+        self.assertTrue(any("design.summary" in e for e in m.check_design(r, {})))
+        light = result(design=None, triage={"depth": "light", "reason": "小さい"})
+        self.assertEqual(m.check_design(light, {}), [])
+        self.assertEqual(m.check_design(result(), {}), [])
+
+    def test_signals_must_be_sorted(self):
+        tri = {"design_signals": [{"kind": "sync_flag", "file": "src/a.ts", "line": 4}]}
+        light = result(triage={"depth": "light", "reason": "小さい"})
+        self.assertTrue(any("signals_checked" in e for e in m.check_design(light, tri)))
+        light["design"] = {"signals_checked": [{"loc": "src/a.ts:4", "status": "ok", "note": "状態は1つだけ"}]}
+        self.assertEqual(m.check_design(light, tri), [])
+
+    def test_from_scratch_needs_number(self):
+        d = dict(result()["design"], from_scratch={"same": False, "shape": "状態を1つの型にする", "reduces": "かなり減る"})
+        self.assertTrue(any("reduces" in e for e in m.check_design(result(design=d), {})))
+        d["from_scratch"]["reduces"] = "判断 3か所→1か所"
+        self.assertEqual(m.check_design(result(design=d), {}), [])
+        out = m.render_human(result(verdict="pass", design=d))
+        self.assertIn("### 全体の形", out)
+        self.assertIn("最初から作るなら: 状態を1つの型にする（判断 3か所→1か所）", out)
+        self.assertLess(out.index("### 全体の形"), out.index("### マージしてよい理由"))
+
+    def test_second_source_needs_two_places(self):
+        f = finding(kind="second_source", proof=claim("同じ判断", ["src/a.ts:3", "src/b.ts:5"], 3))
+        self.assertEqual([e for e in m.check(result(findings=[f]), DEFAULT)[0] if "2つの場所" in e], [])
+
+    def _pr(self, base, pr):
+        t = Rules()._repo(base)
+        g = lambda *a: subprocess.run(["git", "-C", t, *a], check=True, capture_output=True)
+        g("checkout", "-qb", "pr")
+        for k, v in pr.items():
+            Path(t, k).parent.mkdir(parents=True, exist_ok=True); Path(t, k).write_text(v)
+        g("add", "."); g("commit", "-qm", "p")
+        return t
+
+    def test_scattered_decision(self):
+        t = self._pr({"src/a.ts": 'if (b.status === "cancelled") {}\n', "src/b.ts": 'if (b.status === "cancelled") {}\n'},
+                     {"src/c.ts": 'export function f(b) {\n  if (b.status === "cancelled") throw 1;\n}\n'})
+        sig = [x for x in m.design_signals(t, "main", "pr") if x["kind"] == "scattered_decision"]
+        self.assertEqual((sig[0]["value"], sig[0]["files_before"], sig[0]["files_now"]), ("cancelled", 2, 3))
+
+    def test_sync_flag(self):
+        t = self._pr({"src/t.ts": 'export interface Booking {\n  id: string;\n  status: "booked" | "cancelled";\n}\n'},
+                     {"src/t.ts": 'export interface Booking {\n  id: string;\n  status: "booked" | "cancelled";\n  isCancelled: boolean;\n}\n'})
+        sig = [x for x in m.design_signals(t, "main", "pr") if x["kind"] == "sync_flag"]
+        self.assertEqual(sig[0]["field"], "isCancelled")
+        self.assertIn("status", sig[0]["state_fields"])
+
+    def test_forwarding_and_legacy(self):
+        base = {"src/api.ts": "export function fetchUser(id) {\n  return db.get(id);\n}\n",
+                "src/use.ts": "import { fetchUser } from './api';\nfetchUser(1);\n"}
+        t = self._pr(base, {"src/api.ts": base["src/api.ts"] + "export function fetchUserV2(id) {\n  return db.get2(id);\n}\n"
+                                                         "export function loadIt(id) {\n  return fetchUserV2(id);\n}\n",
+                            "src/page.ts": "import { loadIt } from './api';\nloadIt(2);\n"})
+        sig = m.design_signals(t, "main", "pr")
+        self.assertIn("loadIt", [x["name"] for x in sig if x["kind"] == "forwarding_layer"])
+        self.assertEqual([x["old"] for x in sig if x["kind"] == "legacy_left"], ["fetchUser"])
+
+    def test_plain_change_has_no_signal(self):
+        t = self._pr({"src/a.ts": "export const a = 1;\n"}, {"src/a.ts": "export const a = 2;\n"})
+        self.assertEqual(m.design_signals(t, "main", "pr"), [])
+
+    def test_new_state_and_chain_is_not_forwarding(self):
+        t = self._pr({"src/a.ts": "export const a = 1;\n"},
+                     {"src/p.ts": "const overrides = new Map<string, number>();\nexport function list(xs) {\n  return all().filter((x) => x.ok);\n}\n",
+                      "src/q.ts": "import { list } from './p';\nlist();\n"})
+        sig = m.design_signals(t, "main", "pr")
+        self.assertEqual([x["name"] for x in sig if x["kind"] == "new_state"], ["overrides"])
+        self.assertEqual([x for x in sig if x["kind"] == "forwarding_layer"], [])

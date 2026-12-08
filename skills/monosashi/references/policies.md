@@ -14,6 +14,12 @@
 | `restricted-api` | 危ない API は入口だけ許す | 扱いの難しい API や、層をまたぐ import を lint で禁じ、決まった入口だけで使う |
 | `boundaries` | 境界は機械で守る | 層やプロセスの境界を、ディレクトリと依存の lint で守る |
 | `no-excuse-comments` | 言い訳のコメントを残さない | 回避策を正当化するコメントや、説明の無い無効化コメントを残さず、制約を型や lint に移す |
+| `state-model` | 状態は1つの型で持つ | 状態を状態機械か判別できる共用体で持ち、同期の要る boolean を並べない |
+| `branded-ids` | 意味の違う ID を型で分ける | 同じ string でも意味の違う値に別の型を付け、作るときに一度だけ確かめる |
+| `idempotent-ops` | 何度動かしても同じ結果にする | 再送や再実行で二重に書いたり送ったりしない |
+| `delete-legacy` | 古い API を同じ PR で消す | 呼び出し元を移したら古い方を消す。本番に出ていない物に限る |
+
+下の4つは、全体の形の問い（`prompts/review-design.md`）で使う。pstack（poteto、MIT）の原則から、好みの分かれる物を方針として持った（2026-12-08）。
 
 ## 状態の見分け（triage の `policy_signals`）
 

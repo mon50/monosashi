@@ -52,7 +52,7 @@
     "fix_systemic": "返金の共通処理で、払った額を超えないよう上限をかける",
     "systemic_evidence": ["src/booking/reschedule.ts:18"],
     "compat": "released",
-    "verified_by": "試験の予約で、管理画面の返金のあとにキャンセルを動かして確かめた",
+    "proof": { "claim": "管理画面の返金のあとにキャンセルすると、2回目の全額返金が起きる", "loc": ["src/booking/cancel.ts:11", "src/admin/refund.ts:6"], "level": 4, "run": "試験の予約で、管理画面の返金のあとにキャンセルを動かした" },
     "needs_human": null
   }],
   "checked": [
@@ -67,4 +67,5 @@
 - `kind` は behavior・spec_mismatch・security・type_erosion・validation_bypass などから選ぶ
 - 型の後退や検証の抜けを次から機械で止める案があれば、`rule_proposals`（置き場所、貼れる中身、止めること、`examples.hit`・`examples.safe`）として返す
 - `compat` は `released`・`unreleased`・`unknown` のどれか
+- `proof` の段は 2 行を示した、3 道筋をたどった（場所を2つ以上）、4 動かした（`run` が要る）、5 動いているアプリで再現した。`must_fix` は段3以上。言っただけ（段1）は根拠にならない
 - AI だけでは決められない物（ストアの審査、運用の方針、実機の振る舞い、値の決定など）は候補に残し、`needs_human` に決められない理由を書く

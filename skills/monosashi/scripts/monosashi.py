@@ -30,10 +30,12 @@ DEPTH_JA = {"skip": "見送り", "light": "短く", "standard": "標準", "deep"
 READERS = ["author", "reviewer", "outsider"]
 # 人が読む欄の字数の上限。長い説明は読まれないため（2026-11-29 本人の指摘）
 LIMITS = {"title": 30, "symptom": 200, "cause": 200, "condition": 160, "impact": 120, "fix.local": 300,
-          "fix.systemic": 300, "verified_by": 100, "question": 100, "reason": 160, "covers": 80,
+          "fix.systemic": 300, "claim": 150, "run": 100, "question": 100, "reason": 160, "covers": 80,
           "change.purpose": 120, "change.summary": 160, "pre_existing": 100, "not_reviewed": 60, "triage.reason": 80,
           "coverage.checked": 80, "coverage.note": 100, "pass_reasons": 150, "aspect": 40, "overview": 200,
-          "suspicion": 150, "rule_note": 100}
+          "suspicion": 150, "rule_note": 100, "design.summary": 200, "from_scratch": 150}
+# 確かさの段（pstack の blast-radius の考え方）。1（言っただけ）は根拠にならない
+LEVEL_JA = {2: "行を示した", 3: "道筋をたどった", 4: "動かして確かめた", 5: "動いているアプリで再現した"}
 COMPAT = {"released": "本番に出ている物を変える。古い呼び出し元やデータが残る前提で直す",
           "unreleased": "まだ本番に出していない物。後方互換のための層は要らない",
           "unknown": "本番に出ているか分からない（tag も本番の branch も無い）"}
@@ -340,6 +342,186 @@ def guarantee_signals(repo, rng):
         src = RAW.search(sig["text"])
         if src and re.search(VALIDATOR.pattern + r"[^\n]{0,40}" + re.escape(src.group(0)), body, re.I):
             sig["kind"] = "validation_bypass"
+    return out
+
+
+# 全体の形: 判断の散らばり、同期が要るフラグ、転送だけの層、古い道の残り（名前と文字で探す近似）
+CMP_STR = re.compile(r"""(?:===|!==|==|!=)\s*(["'])([\w.-]{2,40})\1|(["'])([\w.-]{2,40})\3\s*(?:===|!==|==|!=)|\bcase\s+(["'])([\w.-]{2,40})\5\s*:""")
+CMP_ENUM = re.compile(r"(?:===|!==|==|!=|\bis\b)\s*([A-Z]\w*\.[A-Z_]\w*)\b")
+BOOL_FIELD = re.compile(r"^\s*(?:readonly\s+)?([A-Za-z_$][\w$]*)\s*\??\s*:\s*(?:boolean|bool)\b\s*[;,=]?")
+STATE_FIELD = re.compile(r"^\s*(?:readonly\s+)?([A-Za-z_$][\w$]*)\s*\??\s*:\s*(boolean|bool\b|[^;,=]*)", re.I)
+STATE_NAME = re.compile(r"^(status|state|phase|stage|kind|mode)$", re.I)
+TYPE_HEAD = re.compile(r"^(\s*)(?:export\s+)?(?:declare\s+)?(?:interface|type|class)\s+\w+|^(\s*)class\s+\w+")
+NEW_STATE = re.compile(r"^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:new\s+(?:Map|Set|WeakMap|Array)\b|\[\s*\]|\{\s*\})"
+                       r"|^([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:\{\s*\}|\[\s*\]|dict\(\)|set\(\)|defaultdict\()")
+IMPORT_LINE = re.compile(r"^\s*(?:import\b|export\s*\{|from\s+\S+\s+import\b)|\brequire\(")
+LEGACY = re.compile(r"^(?P<base>[A-Za-z_]\w*?)(?:_?[Vv]\d+|New|Legacy|Old|_new|_old|_legacy)$|^(?:new|legacy|old)(?P<base2>[A-Z]\w*)$|^(?:new|legacy|old)_(?P<base3>\w+)$")
+
+
+def added_lines(repo, rng):
+    out, cur, ln = {}, None, 0
+    for line in git(repo, "diff", "-U0", rng).splitlines():
+        if line.startswith("+++ "):
+            cur = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@"):
+            m = re.search(r"\+(\d+)", line); ln = int(m.group(1)) if m else 0
+        elif cur and line.startswith("+") and not line.startswith("+++"):
+            out.setdefault(cur, []).append((ln, line[1:])); ln += 1
+    return out
+
+
+def files_with(repo, ref, value):
+    """ref の code（試験を除く）で、value と比べている所のあるファイル。"""
+    if "." in value and value[0].isupper():
+        pat = r"(===|!==|==|!=|\bis\b)\s*" + re.escape(value) + r"\b"
+    else:
+        v = re.escape(value)
+        pat = r"(===|!==|==|!=)\s*[\"']" + v + r"[\"']|[\"']" + v + r"[\"']\s*(===|!==|==|!=)|case\s+[\"']" + v + r"[\"']\s*:"
+    try:
+        raw = git(repo, "grep", "-l", "-I", "-P", pat, ref, "--")
+    except RuntimeError:
+        return set()
+    files = {row.split(":", 1)[1] if row.startswith(ref + ":") else row for row in raw.splitlines()}
+    return {f for f in files if f.endswith(CODE_EXT) and classify(f) == "code"}
+
+
+def enclosing_fields(text, line):
+    """line を含む型・class の欄（名前, 型の文字）を返す。中括弧の深さで囲みを探す近似。"""
+    rows = text.splitlines()
+    start = None
+    for i in range(min(line, len(rows)) - 1, -1, -1):
+        if TYPE_HEAD.match(rows[i]):
+            start = i; break
+    if start is None:
+        return []
+    if rows[start].rstrip().endswith(":"):  # Python の class は字下げで囲む
+        ind, fields = len(rows[start]) - len(rows[start].lstrip()), []
+        for j in range(start + 1, len(rows)):
+            r = rows[j]
+            if r.strip() and len(r) - len(r.lstrip()) <= ind:
+                if j + 1 <= line:
+                    return []
+                break
+            m = STATE_FIELD.match(r)
+            if m and "(" not in r.split(":")[0] and not r.lstrip().startswith(("def ", "return", "#")):
+                fields.append((m.group(1), m.group(2).strip()))
+        return fields
+    depth, fields = 0, []
+    for j in range(start, len(rows)):
+        r = rows[j]
+        if j > start and depth == 1:
+            m = STATE_FIELD.match(r)
+            if m and "(" not in r.split(":")[0]:
+                fields.append((m.group(1), m.group(2).strip()))
+        depth += r.count("{") - r.count("}")
+        if j > start and depth <= 0:
+            if j + 1 < line:
+                return []
+            break
+    return fields
+
+
+def one_line_forward(text, line):
+    """line で定義した関数が、ほかの関数を1回呼んで返すだけか。"""
+    rows = text.splitlines()
+    if line < 1 or line > len(rows):
+        return None
+    head = rows[line - 1]
+    m = re.search(r"=>\s*([A-Za-z_$][\w$.]*)\([^()]*\)\s*;?\s*$", head)
+    if m and "{" not in head.split("=>", 1)[1]:
+        return m.group(1)
+    body = []
+    if head.rstrip().endswith(":"):  # Python
+        ind = len(head) - len(head.lstrip())
+        for r in rows[line:]:
+            if not r.strip():
+                continue
+            if len(r) - len(r.lstrip()) <= ind:
+                break
+            body.append(r.strip())
+    elif head.rstrip().endswith("{"):
+        depth = 1
+        for r in rows[line:]:
+            depth += r.count("{") - r.count("}")
+            if depth <= 0:
+                break
+            if r.strip():
+                body.append(r.strip())
+    if len(body) == 1:
+        m = re.match(r"^return\s+(?:await\s+)?([A-Za-z_$][\w$.]*)\([^()]*\)\s*;?$", body[0])
+        if m:
+            return m.group(1)
+    return None
+
+
+def design_signals(repo, base, head):
+    """全体の形が崩れる兆候。拾うだけで指摘にはしない（AI が確かめる）。"""
+    rng = f"{base}...{head}"
+    out, adds = [], added_lines(repo, rng)
+    values = {}
+    for f, rows in adds.items():
+        if not f.endswith(CODE_EXT) or classify(f) != "code":
+            continue
+        for ln, text in rows:
+            if text.lstrip().startswith(("//", "#", "*")):
+                continue
+            for m in CMP_STR.finditer(text):
+                v = m.group(2) or m.group(4) or m.group(6)
+                values.setdefault(v, (f, ln))
+            for m in CMP_ENUM.finditer(text):
+                values.setdefault(m.group(1), (f, ln))
+    for v, (f, ln) in list(values.items())[:30]:
+        now, before = files_with(repo, head, v), files_with(repo, base, v)
+        if len(now) >= 3 and len(now) > len(before):
+            out.append({"kind": "scattered_decision", "file": f, "line": ln, "value": v,
+                        "files_before": len(before), "files_now": len(now), "where": sorted(now)[:8]})
+    for f, rows in adds.items():
+        if not f.endswith(CODE_EXT):
+            continue
+        try:
+            text = git(repo, "show", f"{head}:{f}")
+        except RuntimeError:
+            continue
+        for ln, row in rows:
+            m = BOOL_FIELD.match(row)
+            if not m:
+                continue
+            fields = enclosing_fields(text, ln)
+            state = [n for n, t in fields if t.startswith("bool") or STATE_NAME.match(n)]
+            if len(state) >= 2 and m.group(1) in state:
+                out.append({"kind": "sync_flag", "file": f, "line": ln, "field": m.group(1), "state_fields": state[:6]})
+    for f, rows in adds.items():
+        if not f.endswith(CODE_EXT) or classify(f) != "code":
+            continue
+        for ln, row in rows:
+            m = NEW_STATE.match(row)
+            if m:
+                out.append({"kind": "new_state", "file": f, "line": ln, "name": m.group(1) or m.group(2), "text": row.strip()[:80]})
+    for e in changed_symbols(repo, rng):
+        if e["change"] != "added" or not e.get("line"):
+            continue
+        try:
+            text = git(repo, "show", f"{head}:{e['file']}")
+        except RuntimeError:
+            continue
+        callee = one_line_forward(text, e["line"])
+        refs = [h for h in grep_refs(repo, head, e["name"]) if f"{h[0]}:{h[1]}" != f"{e['file']}:{e['line']}"
+                and not any(rx.match(h[2]) and rx.match(h[2]).group(1) == e["name"] for rx in DEFS)
+                and not IMPORT_LINE.match(h[2])]
+        if callee and len(refs) == 1:
+            out.append({"kind": "forwarding_layer", "file": e["file"], "line": e["line"], "name": e["name"], "calls": callee,
+                        "caller": f"{refs[0][0]}:{refs[0][1]}"})
+        m = LEGACY.match(e["name"])
+        old = m and (m.group("base") or m.group("base2") or m.group("base3"))
+        if old and len(old) > 2:
+            if m.group("base2"):
+                old = old[0].lower() + old[1:]
+            hits = [h for h in grep_refs(repo, head, old)
+                    if not any(rx.match(h[2]) and rx.match(h[2]).group(1) == old for rx in DEFS)]
+            defs = [h for h in grep_refs(repo, head, old) if any(rx.match(h[2]) and rx.match(h[2]).group(1) == old for rx in DEFS)]
+            if defs and hits:
+                out.append({"kind": "legacy_left", "file": e["file"], "line": e["line"], "name": e["name"], "old": old,
+                            "old_def": f"{defs[0][0]}:{defs[0][1]}", "old_callers": len(hits)})
     return out
 
 
@@ -660,6 +842,10 @@ def cmd_triage(a):
     strong = [g for g in guarantees if g["kind"] in ("type_widened", "escape_hatch", "validation_bypass")]
     if strong and DEPTHS.index(depth) < DEPTHS.index("standard") <= DEPTHS.index(ruler.get("depth", {}).get("max", "deep")):
         depth = "standard"; reasons.append(f"型や検証の守りを弱める兆候があるため、標準まで上げた（{len(strong)}件）")
+    dsig = design_signals(a.repo, a.base, a.head)
+    dstrong = [x for x in dsig if x["kind"] != "forwarding_layer"]
+    if dstrong and DEPTHS.index(depth) < DEPTHS.index("standard") <= DEPTHS.index(ruler.get("depth", {}).get("max", "deep")):
+        depth = "standard"; reasons.append(f"全体の形が崩れる兆候があるため、標準まで上げた（{len(dstrong)}件）")
     if signals and DEPTHS.index(depth) < DEPTHS.index("standard") <= DEPTHS.index(ruler.get("depth", {}).get("max", "deep")):
         depth = "standard"; reasons.append(f"守りを弱める兆候があるため、標準まで上げた（{len(signals)}件）")
     commits = git(a.repo, "log", "--format=%h %s", f"{a.base}..{a.head}").splitlines()
@@ -689,6 +875,7 @@ def cmd_triage(a):
            "policy_signals": policy_signals(a.repo, a.base, ruler, load_history(a.repo)),
            "rule_sources": rule_sources(a.repo, a.base, [r["path"] for r in reviewed]),
            "exemplars": exemplars(a.repo, a.base, [r["path"] for r in reviewed]), "per_file": rows,
+           "design_signals": dsig,
            "previous": None if not prev else {
                "source": prev_src, "round": prev.get("round", 1), "head": prev.get("head"),
                "findings": prev.get("findings", []),
@@ -865,8 +1052,14 @@ def check(result, ruler, triage=None):
             errs.append(f"{f.get('id')}: line は1以上の整数")
         if matches(f.get("file", ""), ruler.get("skip_paths", [])):
             errs.append(f"{f.get('id')}: 物差しが見ないとしたパスへの指摘です（{f.get('file')}）")
-        if f.get("severity") == "must_fix" and not f.get("verified_by"):
-            errs.append(f"{f.get('id')}: マージ前に直す指摘には verified_by（何で確かめたか）を書いてください")
+        if f.get("verified_by"):
+            errs.append(f"{f.get('id')}: verified_by は 0.11.0 でなくなりました。proof（claim・loc・level・run）に書いてください")
+        if f.get("severity") == "must_fix" and not f.get("proof"):
+            errs.append(f"{f.get('id')}: マージ前に直す指摘には proof（何をどこまで確かめたか。段3以上）を書いてください")
+        elif f.get("proof"):
+            errs += check_claim(f["proof"], f"{f.get('id')}.proof", 3 if f.get("severity") == "must_fix" else 2)
+        if f.get("kind") in ("second_source", "second_owner") and f.get("severity") == "must_fix" and len((f.get("proof") or {}).get("loc") or []) < 2:
+            errs.append(f"{f.get('id')}: 出どころや持ち主が2つになったと言うなら、proof.loc に2つの場所を書いてください")
         if f.get("compat") not in (None, "released", "unreleased", "unknown"):
             errs.append(f"{f.get('id')}: compat は released・unreleased・unknown のどれか")
         if f.get("severity") == "must_fix" and not f.get("impact"):
@@ -897,6 +1090,7 @@ def check(result, ruler, triage=None):
     errs += check_policy_proposals(result, ruler, triage)
     errs += check_rules_read(result, triage)
     errs += check_no_finding_evidence(result, ruler)
+    errs += check_design(result, triage)
     for r in result["rule_proposals"]:
         ex = r.get("examples") or {}
         if not ex.get("hit") or not ex.get("safe"):
@@ -929,22 +1123,103 @@ def check_rules_read(result, triage):
     return errs
 
 
+def check_claim(c, name, min_level=2):
+    """根拠の形はどこでも同じ: 何を言うか（claim）、どこを見たか（loc）、確かさの段（level）、動かしたもの（run）。"""
+    if not isinstance(c, dict):
+        return [f"{name}: 根拠は {{claim, loc, level, run}} の形で書いてください"]
+    errs = []
+    if not c.get("claim"):
+        errs.append(f"{name}: claim（何を確かめたか）がありません")
+    lv = c.get("level")
+    if not isinstance(lv, int) or not 1 <= lv <= 5:
+        return errs + [f"{name}: level は1〜5の整数（2 行を示した、3 道筋をたどった、4 動かした、5 アプリで再現した）"]
+    if lv < 2:
+        return errs + [f"{name}: 言っただけ（段1）は根拠になりません。file:line を示すか、動かして確かめてください"]
+    locs = c.get("loc") or []
+    if not isinstance(locs, list) or not locs or not all(isinstance(x, str) and LOC_RE.fullmatch(x.strip()) for x in locs):
+        errs.append(f"{name}: loc に file:line を1つ以上、リストで書いてください")
+    elif lv >= 3 and len(locs) < 2:
+        errs.append(f"{name}: 道筋をたどった（段3）なら、たどった場所を2つ以上 loc に書いてください")
+    if lv >= 4 and not c.get("run"):
+        errs.append(f"{name}: 段{lv}なら、run に動かしたもの（試験の名前か確かめのスクリプト）と結果を書いてください")
+    if lv < min_level:
+        errs.append(f"{name}: ここでは段{min_level}以上の根拠が要ります（今は段{lv}）")
+    return errs
+
+
+def claims_of(result):
+    """結果の中の根拠を、(名前, 根拠) で返す。"""
+    for f in result.get("findings", []):
+        if isinstance(f.get("proof"), dict):
+            yield f"{f.get('id')}.proof", f["proof"]
+    if isinstance(result.get("key_fact"), dict):
+        yield "key_fact", result["key_fact"]
+    for i, r in enumerate(result.get("pass_reasons") or []):
+        yield f"pass_reasons[{i}]", r
+    for i, x in enumerate(result.get("suspicions") or []):
+        if isinstance(x.get("proof"), dict):
+            yield f"suspicions[{i}].proof", x["proof"]
+    for part in ("owners", "decisions", "boundaries"):
+        for i, r in enumerate(((result.get("design") or {}).get("map") or {}).get(part) or []):
+            yield f"design.map.{part}[{i}]", r
+
+
 def check_no_finding_evidence(result, ruler):
     """止める指摘が無いときは、疑った点と、マージしてよい理由に根拠を書かせる。「ほんとに？」に答えられるように。"""
     errs = []
+    for i, r in enumerate(result.get("pass_reasons") or []):
+        errs += check_claim(r, f"pass_reasons[{i}]")
     blocks = set(ruler.get("block_on", ["must_fix"]))
     if any(f.get("severity") in blocks for f in result.get("findings", [])):
         return errs
-    need = 1 if result.get("triage", {}).get("depth") in ("skip", "light") else 2
+    depth = result.get("triage", {}).get("depth")
+    need = 1 if depth in ("skip", "light") else 2
     sus = result.get("suspicions") or []
-    if result.get("triage", {}).get("depth") != "skip" and len(sus) < need:
-        errs.append(f"止める指摘がありません。suspicions（疑ったが問題なしとした点）を{need}つ以上、what・checked・why_ok・loc（file:line）つきで書いてください")
+    if depth != "skip" and len(sus) < need:
+        errs.append(f"止める指摘がありません。suspicions（疑ったが問題なしとした点）を{need}つ以上、what・why_ok・proof つきで書いてください")
     for i, x in enumerate(sus):
-        if not x.get("what") or not x.get("why_ok") or not LOC_RE.search(x.get("loc", "")):
-            errs.append(f"suspicions[{i}] に what・why_ok と、loc（file:line）を書いてください")
-    for i, r in enumerate(result.get("pass_reasons") or []):
-        if not LOC_RE.search(r) and not RUN_RE.search(r):
-            errs.append(f"pass_reasons[{i}] に根拠（file:line か、動かした確かめ）を入れてください: {r[:30]}…")
+        if not x.get("what") or not x.get("why_ok"):
+            errs.append(f"suspicions[{i}] に what（何を疑ったか）と why_ok（なぜ問題ないか）を書いてください")
+        errs += check_claim(x.get("proof"), f"suspicions[{i}].proof")
+    passing = not any(h.get("blocking") for h in result.get("human_decisions", []))
+    if passing and depth != "skip":
+        if not result.get("key_fact"):
+            errs.append("マージしてよい判定になります。key_fact（安全と言える決め手の事実を1つ。どの段まで確かめたか）を書いてください")
+        else:
+            errs += check_claim(result["key_fact"], "key_fact")
+    return errs
+
+
+def check_design(result, triage):
+    """全体の形: 兆候をすべて振り分けたか。標準とフルでは、地図と「最初から作るなら」を書いたか。"""
+    errs = []
+    depth = result.get("triage", {}).get("depth")
+    if depth == "skip":
+        return errs
+    d = result.get("design") or {}
+    sigs = (triage or {}).get("design_signals") or []
+    got = {x.get("loc"): x for x in d.get("signals_checked") or []}
+    lack = [f"{x['file']}:{x['line']}" for x in sigs if f"{x['file']}:{x['line']}" not in got]
+    if lack:
+        errs.append("全体の形の兆候を、design.signals_checked に status（issue か ok）と note つきで振り分けてください: " + ", ".join(lack[:8]))
+    for loc_, x in got.items():
+        if x.get("status") not in ("issue", "ok") or not x.get("note"):
+            errs.append(f"design.signals_checked（{loc_}）: status は issue か ok。note に確かめたことを書いてください")
+    if depth not in ("standard", "deep"):
+        return errs
+    if not d.get("summary"):
+        errs.append("design.summary（全体の形の見立て。1〜3行）を書いてください")
+    mp = d.get("map") or {}
+    rows = [r for part in ("owners", "decisions", "boundaries") for r in (mp.get(part) or [])]
+    if not rows:
+        errs.append("design.map に、owners（状態の持ち主）・decisions（判断の場所）・boundaries（外のデータを確かめる所）のどれかを1行以上書いてください")
+    fs = d.get("from_scratch")
+    if not isinstance(fs, dict) or not isinstance(fs.get("same"), bool):
+        errs.append("design.from_scratch に same（最初から作っても今の形か: true か false）を書いてください")
+    elif not fs["same"] and not (fs.get("shape") and re.search(r"\d", fs.get("reduces") or "")):
+        errs.append("最初から作るなら違う形だと言うなら、from_scratch に shape（その形）と reduces（減る分岐や状態の数。例: 判断 3か所→1か所）を書いてください")
+    for name, c in claims_of({"design": d}):
+        errs += check_claim(c, name)
     return errs
 
 
@@ -1057,7 +1332,7 @@ def text_fields(result):
     yield "triage.reason", t.get("reason")
     yield "overview", result.get("overview")
     for f in result.get("findings", []):
-        for k in ("title", "symptom", "cause", "condition", "impact", "verified_by"):
+        for k in ("title", "symptom", "cause", "condition", "impact"):
             yield k, f.get(k)
         for k in ("local", "systemic"):
             yield "fix." + k, f.get("fix", {}).get(k)
@@ -1073,11 +1348,20 @@ def text_fields(result):
     for c in result.get("coverage", []):
         yield "coverage.checked", c.get("checked")
         yield "coverage.note", c.get("note")
-    for x in result.get("pass_reasons", []):
-        yield "pass_reasons", x
+    for _, c in claims_of(result):
+        if isinstance(c, dict):
+            yield "claim", c.get("claim")
+            yield "run", c.get("run")
     for x in result.get("suspicions", []):
         yield "suspicion", x.get("what")
         yield "suspicion", x.get("why_ok")
+    d = result.get("design") or {}
+    yield "design.summary", d.get("summary")
+    fs = d.get("from_scratch") or {}
+    if isinstance(fs, dict):
+        yield "from_scratch", fs.get("shape")
+    for x in d.get("signals_checked") or []:
+        yield "rule_note", x.get("note")
     for x in result.get("rules_read", []):
         yield "rule_note", x.get("note")
         yield "rule_note", x.get("applied")
@@ -1113,6 +1397,24 @@ def check_lines(result, repo):
             errs.append(f"{f.get('id')}: {f.get('file')} がレビューした版にありません")
         elif isinstance(f.get("line"), int) and f["line"] > len(text.splitlines()):
             errs.append(f"{f.get('id')}: {f.get('file')} は {len(text.splitlines())} 行しかありません（line {f['line']}）")
+    cache = {}
+    for name, c in claims_of(result):
+        for x in (c.get("loc") or []) if isinstance(c, dict) else []:
+            if not isinstance(x, str) or not LOC_RE.fullmatch(x.strip()):
+                continue
+            fpath, l = x.strip().rsplit(":", 1)
+            if fpath not in cache:  # レビューした版と base の長いほう（base の様子を示す根拠も通す）
+                cache[fpath] = None
+                for ref in (head, base):
+                    try:
+                        n_ = len(git(repo, "show", f"{ref}:{fpath}").splitlines())
+                        cache[fpath] = max(cache[fpath] or 0, n_)
+                    except RuntimeError:
+                        continue
+            if cache[fpath] is None:
+                errs.append(f"{name}: {fpath} がレビューした版にありません")
+            elif int(l) > cache[fpath]:
+                errs.append(f"{name}: {fpath} は {cache[fpath]} 行しかありません（{x}）")
     return errs
 
 
@@ -1232,6 +1534,28 @@ def caps(result):
     return n, (2 if short else None), (1 if short else None)
 
 
+def proof_text(c):
+    """根拠を1行にする: 「確かめたこと（段の言葉。動かしたもの）」。"""
+    if not isinstance(c, dict):
+        return ""
+    how = LEVEL_JA.get(c.get("level"), "")
+    if c.get("run"):
+        how += f"。{clip(c['run'])}"
+    return f"{clip(c.get('claim', ''))}（{how}）" if how else clip(c.get("claim", ""))
+
+
+def design_block(result):
+    """結論のすぐ後に置く、全体の形の見立て。短くのコースでは出さない。"""
+    d = result.get("design") or {}
+    if result["triage"].get("depth") in ("skip", "light") or not d.get("summary"):
+        return []
+    out = ["### 全体の形", "", clip(d["summary"]) + "。"]
+    fs = d.get("from_scratch") or {}
+    if isinstance(fs, dict) and fs.get("same") is False and fs.get("shape"):
+        out.append(f"最初から作るなら: {clip(fs['shape'])}（{clip(fs.get('reduces', ''))}）。")
+    return out + [""]
+
+
 def split_loc(s):
     if ":" in s and s.rsplit(":", 1)[1].isdigit():
         f, l = s.rsplit(":", 1)
@@ -1243,8 +1567,8 @@ def must_block(i, f, reader, result):
     out = [f"**{i}. {f['title']}** — {loc(result, f['file'], f['line'])}", ""]
     if reader == "outsider":
         out += [f"- 何が起きるか: {f.get('impact') or f['symptom']}", f"- 起きる条件: {f['condition']}"]
-        if f.get("verified_by"):
-            out.append(f"- 確かめ方: {f['verified_by']}")
+        if f.get("proof"):
+            out.append(f"- 確かめ方: {proof_text(f['proof'])}")
         return out + [""]
     if reader == "reviewer" and f.get("impact"):
         out.append(f"- なぜ困るか: {f['impact']}")
@@ -1260,8 +1584,8 @@ def must_block(i, f, reader, result):
         out.append(f"- 直し方: {fx['local']}")
     if f.get("compat"):
         out.append("- 本番との関係: " + COMPAT[f["compat"]])
-    if f.get("verified_by"):
-        out.append(f"- 確かめ方: {f['verified_by']}")
+    if f.get("proof"):
+        out.append(f"- 確かめ方: {proof_text(f['proof'])}")
     if f.get("rule_source"):
         out.append(f"- 決まりの出どころ: {f['rule_source']}")
     if f.get("learning_note"):
@@ -1346,6 +1670,7 @@ def render_human(result, reader=None):
     if result.get("overview"):
         out.append(f"全体の見立て: {clip(result['overview'])}。")
     out.append("")
+    out += design_block(result)
     i = 0
     if musts:
         out += [f"### マージの前に直してください（{len(musts)}件）", ""]
@@ -1355,12 +1680,17 @@ def render_human(result, reader=None):
         out += [f"### 決めてほしいこと（{len(waits)}件。答えが出るまでマージを待ちます）", ""]
         for h in waits:
             i += 1; out += question_block(i, h, n, result)
-    if result["verdict"] == "pass" and result.get("pass_reasons"):
-        out += ["### マージしてよい理由", ""] + [f"- {x}" for x in result["pass_reasons"]] + [""]
+    if result["verdict"] == "pass" and (result.get("pass_reasons") or result.get("key_fact")):
+        out += ["### マージしてよい理由", ""]
+        if result.get("key_fact"):
+            out.append(f"- 決め手: {proof_text(result['key_fact'])}")
+        out += [f"- {proof_text(x)}" for x in result.get("pass_reasons") or []] + [""]
     if result.get("suspicions") and not musts:
         out += ["### 疑ったが、問題なしとした点", ""]
         for x in result["suspicions"]:
-            out.append(f"- {x['what']} — {loc(result, *split_loc(x['loc']))}。{('確かめたこと: ' + clip(x['checked']) + '。') if x.get('checked') else ''}問題なしとした理由: {clip(x['why_ok'])}")
+            pr = x.get("proof") or {}
+            where = "、".join(loc(result, *split_loc(l)) for l in (pr.get("loc") or [])[:2])
+            out.append(f"- {x['what']} — {where}。確かめたこと: {proof_text(pr)}。問題なしとした理由: {clip(x['why_ok'])}")
         out.append("")
     out += coverage_block(result, n)
     if asks:
@@ -1434,7 +1764,7 @@ def render_agent(result):
         "purpose": result["change"]["purpose"],
         "fixes": [{"id": f["id"], "file": f["file"], "line": f["line"], "severity": f["severity"], "what": f["symptom"],
                    "how": f["fix"].get(f["fix"].get("recommended", "local")) or f["fix"]["local"],
-                   "check": f.get("verified_by", ""), "previous_id": f.get("previous_id")}
+                   "check": f.get("proof"), "previous_id": f.get("previous_id")}
                   for f in result["findings"] if f["severity"] != "nit"],
         "wait_for_human": [{"id": h["id"], "question": h["question"], "agent_action": "wait_for_human"}
                            for h in result["human_decisions"] if h.get("blocking")],
@@ -1444,6 +1774,8 @@ def render_agent(result):
         "pre_existing": result.get("pre_existing", []),
         "coverage": result.get("coverage", []),
         "suppressed": result.get("suppressed", []),
+        "design": result.get("design"),
+        "key_fact": result.get("key_fact"),
         "pass_reasons": result.get("pass_reasons", []),
         "suspicions": result.get("suspicions", []),
         "rules_read": result.get("rules_read", []),
@@ -1461,13 +1793,17 @@ def render_github(result):
     s = [f"### レビュー: {VERDICT_JA[result['verdict']]}", "", context_line(result, "reviewer"), ""]
     if result.get("overview"):
         s += [f"全体の見立て: {clip(result['overview'])}。", ""]
+    db = design_block(result)
+    if db:
+        s += ["**全体の形**"] + db[2:]
     if musts:
         s += ["**マージ前に直すこと**"] + [f"- [ ] {f['title']}（{loc(result, f['file'], f['line'])}）" for f in musts] + [""]
     if waits:
         s += ["**マージ前に決めてほしいこと**（このコメントへの返信で答えてください）"]
         s += [f"- [ ] {h['question']}（{REASON_JA[h['reason_kind']]}: {h['reason']}）" for h in waits] + [""]
-    if result["verdict"] == "pass" and result.get("pass_reasons"):
-        s += ["**マージしてよい理由**"] + [f"- {x}" for x in result["pass_reasons"]] + [""]
+    if result["verdict"] == "pass" and (result.get("pass_reasons") or result.get("key_fact")):
+        s += ["**マージしてよい理由**"] + ([f"- 決め手: {proof_text(result['key_fact'])}"] if result.get("key_fact") else [])
+        s += [f"- {proof_text(x)}" for x in result.get("pass_reasons") or []] + [""]
     cov = result.get("coverage") or []
     if cov:
         s += ["<details>", f"<summary>確かめた範囲（{len(cov)}ファイル）</summary>", "", "| ファイル | 確かめたこと | 結果 |", "|---|---|---|"]

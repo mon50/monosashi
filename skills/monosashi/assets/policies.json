@@ -6,8 +6,27 @@
       "name": "危ない API は入口だけ許す",
       "summary": "扱いの難しい API や、層をまたぐ import を lint で禁じ、決まった入口だけで使う",
       "signals": [
-        {"files": ["eslint.config.*", ".eslintrc*"], "contains": ["no-restricted-imports", "no-restricted-syntax"]},
-        {"files": ["pyproject.toml", "ruff.toml", ".ruff.toml"], "contains": ["TID251", "banned-api"]}
+        {
+          "files": [
+            "eslint.config.*",
+            ".eslintrc*"
+          ],
+          "contains": [
+            "no-restricted-imports",
+            "no-restricted-syntax"
+          ]
+        },
+        {
+          "files": [
+            "pyproject.toml",
+            "ruff.toml",
+            ".ruff.toml"
+          ],
+          "contains": [
+            "TID251",
+            "banned-api"
+          ]
+        }
       ],
       "first_step": "今回の差分で誤用した API か import を、no-restricted-imports（Python は ruff の TID251）で禁じ、エラーの文に代わりの入口を書く",
       "source": "SpaceXSI の講演（2026-11、useEffect を lint で禁じた）。効き目の数値は各社の自己申告"
@@ -17,9 +36,35 @@
       "name": "境界は機械で守る",
       "summary": "層やプロセスの境界を、ディレクトリと依存の lint で守る",
       "signals": [
-        {"files": [".dependency-cruiser.*"], "contains": []},
-        {"files": ["package.json", "eslint.config.*", ".eslintrc*"], "contains": ["eslint-plugin-boundaries", "dependency-cruiser", "eslint-plugin-import/no-restricted-paths", "import/no-restricted-paths"]},
-        {"files": [".importlinter", "setup.cfg", "pyproject.toml"], "contains": ["importlinter"]}
+        {
+          "files": [
+            ".dependency-cruiser.*"
+          ],
+          "contains": []
+        },
+        {
+          "files": [
+            "package.json",
+            "eslint.config.*",
+            ".eslintrc*"
+          ],
+          "contains": [
+            "eslint-plugin-boundaries",
+            "dependency-cruiser",
+            "eslint-plugin-import/no-restricted-paths",
+            "import/no-restricted-paths"
+          ]
+        },
+        {
+          "files": [
+            ".importlinter",
+            "setup.cfg",
+            "pyproject.toml"
+          ],
+          "contains": [
+            "importlinter"
+          ]
+        }
       ],
       "first_step": "今回破った層の決まりを、import/no-restricted-paths か dependency-cruiser の禁止として書く（CLAUDE.md や REVIEW.md の文から機械の決まりへ移す）",
       "source": "SpaceXSI の講演（2026-11、main と renderer の import を依存の lint で禁じた）。Claude Code チームの REVIEW.md の勧め"
@@ -29,10 +74,126 @@
       "name": "言い訳のコメントを残さない",
       "summary": "回避策を正当化するコメントや、説明の無い無効化コメントを残さず、制約を型や lint に移す",
       "signals": [
-        {"files": ["eslint.config.*", ".eslintrc*"], "contains": ["allow-with-description", "eslint-comments/require-description", "@eslint-community/eslint-comments"]}
+        {
+          "files": [
+            "eslint.config.*",
+            ".eslintrc*"
+          ],
+          "contains": [
+            "allow-with-description",
+            "eslint-comments/require-description",
+            "@eslint-community/eslint-comments"
+          ]
+        }
       ],
       "first_step": "@typescript-eslint/ban-ts-comment を allow-with-description にし、eslint-comments/require-description を足す。今回のコメントが隠す制約を、型か lint にする案を添える",
       "source": "SpaceXSI の講演（2026-11、正当化コメントつきの回避策が5週間で1個から183個に増えた）"
+    },
+    {
+      "id": "state-model",
+      "name": "状態は1つの型で持つ",
+      "summary": "状態を状態機械か判別できる共用体で持ち、同期の要る boolean を並べない",
+      "signals": [
+        {
+          "files": [
+            "package.json"
+          ],
+          "contains": [
+            "\"xstate\"",
+            "\"@xstate/",
+            "\"robot3\"",
+            "\"@zag-js/"
+          ]
+        },
+        {
+          "files": [
+            "eslint.config.*",
+            ".eslintrc*"
+          ],
+          "contains": [
+            "switch-exhaustiveness-check"
+          ]
+        }
+      ],
+      "first_step": "今回足した状態の欄を、既存の状態の型（例: status の共用体）に入れ、@typescript-eslint/switch-exhaustiveness-check で分岐の漏れを止める",
+      "source": "pstack（poteto、MIT）の原則 model-the-domain。好みが分かれるので、repo が採っているときだけ当てる"
+    },
+    {
+      "id": "branded-ids",
+      "name": "意味の違う ID を型で分ける",
+      "summary": "同じ string でも意味の違う値（予約 ID と利用者 ID など）に別の型を付け、作るときに一度だけ確かめる",
+      "signals": [
+        {
+          "files": [
+            "package.json"
+          ],
+          "contains": [
+            "\"type-fest\"",
+            "\"ts-brand\"",
+            "\"@effect/schema\""
+          ]
+        },
+        {
+          "files": [
+            "brand.ts",
+            "brands.ts",
+            "ids.ts",
+            "types.ts",
+            "branded.ts"
+          ],
+          "contains": [
+            "__brand",
+            "Brand<",
+            "Opaque<",
+            "Tagged<",
+            ".brand("
+          ]
+        }
+      ],
+      "first_step": "今回取り違えうる2つの ID に Brand 型を付け、作る関数を1つにする",
+      "source": "pstack（poteto、MIT）の原則 type-system-discipline。好みが分かれるので、repo が採っているときだけ当てる"
+    },
+    {
+      "id": "idempotent-ops",
+      "name": "状態を変える処理は、何度動かしても同じ結果にする",
+      "summary": "再送や途中で止まったあとの再実行で、二重に書いたり送ったりしない。冪等キーか upsert で受ける",
+      "signals": [
+        {
+          "files": [
+            "schema.prisma",
+            "schema.sql",
+            "models.py",
+            "schema.ts"
+          ],
+          "contains": [
+            "idempotency",
+            "idempotent",
+            "Idempotency"
+          ]
+        }
+      ],
+      "first_step": "今回の処理に冪等キー（同じ依頼を見分ける値）を足し、2回届いたときは1回目の結果を返す試験を足す",
+      "source": "pstack（poteto、MIT）の原則 make-operations-idempotent。好みが分かれるので、repo が採っているときだけ当てる"
+    },
+    {
+      "id": "delete-legacy",
+      "name": "呼び出し元を移したら、古い API を同じ PR で消す",
+      "summary": "新しい API を足したら、呼び出し元を移して古い方を消す。互換の層を長く残さない（本番に出ていない物に限る）",
+      "signals": [
+        {
+          "files": [
+            "eslint.config.*",
+            ".eslintrc*"
+          ],
+          "contains": [
+            "@typescript-eslint/no-deprecated",
+            "deprecation/deprecation",
+            "import/no-deprecated"
+          ]
+        }
+      ],
+      "first_step": "古い API に @deprecated を付け、@typescript-eslint/no-deprecated で新しい呼び出しを止める。残る呼び出し元を一覧にする",
+      "source": "pstack（poteto、MIT）の原則 migrate-callers-then-delete-legacy-apis。好みが分かれるので、repo が採っているときだけ当てる"
     }
   ]
 }

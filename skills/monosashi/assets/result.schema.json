@@ -154,12 +154,13 @@
           "question": {
             "enum": [
               "breaks",
-              "maintainable"
+              "maintainable",
+              "design"
             ]
           },
           "kind": {
             "type": "string",
-            "description": "spec_mismatch・behavior・security・duplicate・dependency_direction・consistency・readability・operability など"
+            "description": "spec_mismatch・behavior・security・duplicate・dependency_direction・consistency・readability・operability など・second_source（同じ判断の出どころが2つになった）・second_owner（同じ状態を書き換える所が2つになった）"
           },
           "severity": {
             "enum": [
@@ -217,10 +218,6 @@
               }
             }
           },
-          "verified_by": {
-            "type": "string",
-            "description": "確かめ方を1行で（100字以内）。読んで確かめた／動かして確かめた、と何を"
-          },
           "rule_source": {
             "type": "string",
             "description": "宗派の分かれる決まりを当てたときの出どころ"
@@ -243,6 +240,10 @@
           "learning_note": {
             "type": "string",
             "description": "validate が学びを当てたときに書く。自分では書かない"
+          },
+          "proof": {
+            "$ref": "#/$defs/claim",
+            "description": "must_fix では必ず、段3以上"
           }
         }
       }
@@ -532,9 +533,9 @@
     "pass_reasons": {
       "type": "array",
       "items": {
-        "type": "string"
+        "$ref": "#/$defs/claim"
       },
-      "description": "マージしてよい判定のとき必ず。それぞれに file:line か、動かした確かめを入れる（1件150字以内）"
+      "description": "マージしてよい判定のときは必ず。何を確かめて、なぜ問題ないか（2〜3件）"
     },
     "suppressed": {
       "type": "array",
@@ -549,27 +550,25 @@
     },
     "suspicions": {
       "type": "array",
-      "description": "止める指摘が無いときは必ず。疑ったが問題なしとした点",
+      "description": "止める指摘が無いときは必ず（短くは1つ、ほかは2つ以上）",
       "items": {
         "type": "object",
         "required": [
           "what",
           "why_ok",
-          "loc"
+          "proof"
         ],
         "properties": {
           "what": {
-            "type": "string"
-          },
-          "checked": {
-            "type": "string"
+            "type": "string",
+            "description": "何を疑ったか"
           },
           "why_ok": {
-            "type": "string"
-          },
-          "loc": {
             "type": "string",
-            "description": "file:line"
+            "description": "なぜ問題ないか"
+          },
+          "proof": {
+            "$ref": "#/$defs/claim"
           }
         }
       }
@@ -601,6 +600,128 @@
             "type": "string",
             "description": "当てはまらない理由（100字以内）"
           }
+        }
+      }
+    },
+    "key_fact": {
+      "$ref": "#/$defs/claim",
+      "description": "マージしてよいときは必ず。安全と言える決め手の事実を1つ。段4に届かなければ、届かなかった段のまま書く"
+    },
+    "design": {
+      "type": "object",
+      "description": "全体の形。標準とフルでは summary・map・from_scratch が必ず。兆候があれば signals_checked が必ず",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "description": "全体の形の見立て（1〜3行、200字以内）"
+        },
+        "map": {
+          "type": "object",
+          "properties": {
+            "owners": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/claim"
+              },
+              "description": "状態を書き換えるのは誰か"
+            },
+            "decisions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/claim"
+              },
+              "description": "同じ判断をどこで書いているか"
+            },
+            "boundaries": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/claim"
+              },
+              "description": "外から来たデータを、どこで確かめて型にしているか"
+            }
+          }
+        },
+        "from_scratch": {
+          "type": "object",
+          "required": [
+            "same"
+          ],
+          "properties": {
+            "same": {
+              "type": "boolean",
+              "description": "最初からこの要件があっても、今の形にしたか"
+            },
+            "shape": {
+              "type": "string",
+              "description": "same が false のとき、その形を1文で"
+            },
+            "reduces": {
+              "type": "string",
+              "description": "same が false のとき、減る分岐や状態の数（例: 判断 3か所→1か所）"
+            }
+          }
+        },
+        "signals_checked": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "loc",
+              "status",
+              "note"
+            ],
+            "properties": {
+              "loc": {
+                "type": "string",
+                "description": "triage の design_signals の file:line"
+              },
+              "status": {
+                "enum": [
+                  "issue",
+                  "ok"
+                ]
+              },
+              "note": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "claim": {
+      "type": "object",
+      "required": [
+        "claim",
+        "loc",
+        "level"
+      ],
+      "description": "根拠の形。どの欄でも同じ。段1（言っただけ）は根拠にならない",
+      "properties": {
+        "claim": {
+          "type": "string",
+          "description": "何を確かめたか（150字以内）"
+        },
+        "loc": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[\\w./@-]+\\.\\w+:\\d+$"
+          },
+          "description": "見た場所の file:line。段3以上は2つ以上"
+        },
+        "level": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 5,
+          "description": "確かさの段。2 行を示した、3 起きない（起きる）道筋をたどった、4 動かした、5 動いているアプリで再現した"
+        },
+        "run": {
+          "type": "string",
+          "description": "段4以上で必ず。動かしたもの（試験の名前か確かめのスクリプト）と結果（100字以内）"
         }
       }
     }

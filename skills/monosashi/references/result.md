@@ -15,9 +15,11 @@
 | 欄 | 決まり | 理由 |
 |---|---|---|
 | `change.purpose` / `change.summary` | 目的を1文、この変更がすることを1〜2文 | 本人以外の読み手に、前提を渡すため |
-| `findings[].kind` | behavior・spec_mismatch・security・duplicate・dependency_direction・type_erosion・validation_bypass・consistency・naming・readability・operability など | 利用者の学びと照らすため |
+| `findings[].kind` | behavior・spec_mismatch・security・duplicate・dependency_direction・type_erosion・validation_bypass・second_source・second_owner・consistency・naming・readability・operability など | 利用者の学びと照らすため |
 | `findings[].impact` | `must_fix` では必ず。利用者やチームに何が起きるかを、コードの名前を使わずに1文 | コードを知らない人にも止める理由が伝わるため |
-| `findings[].verified_by` | `must_fix` では必ず。読んで確かめた／動かして確かめた、と何を見たかを1行 | 確かめたことだけ言う（P2）を、読む人が確かめられるため |
+| 根拠（`proof`・`key_fact`・`pass_reasons[]`・`suspicions[].proof`・`design.map` の各行） | どれも同じ形 `{claim, loc, level, run}`。`claim` は何を確かめたか、`loc` は見た場所の `file:line` のリスト（レビューした版の行。消した行など base にしか無い物は base の行）、`level` は確かさの段、`run` は段4以上で動かしたものと結果 | 根拠の確かさを1つの物差しで見せ、`validate` が1か所で確かめるため |
+| 確かさの段（`level`） | 2 行を示した、3 道筋をたどった（`loc` を2つ以上）、4 動かした（`run` が要る）、5 動いているアプリで再現した。1（言っただけ）は根拠にならない | 「指摘なし」や「確かめた」が、どこまで本当かを読む人が分かるため（pstack の blast-radius の考え方） |
+| `findings[].proof` | `must_fix` では必ず、段3以上。`second_source`・`second_owner` は `loc` に2つの場所 | 確かめたことだけ言う（P2）を、読む人が確かめられるため |
 | `findings[].compat` | 本番に出ている物を変えるなら `released`、まだ出していないなら `unreleased`、分からないなら `unknown` | 後方互換を求めるかが、これで決まるため |
 | `human_decisions[].blocking` | `true` は3つの場合だけ（この変更自身が決めた率・金額・期限・文言・方針が方針どおりか分からない／人が見ると決めた場所に触れた・往復が収束しない／目的の振る舞いそのものが正しいか決められない） | 待つ問いが多いと、マージしてよい変更まで止まるため |
 | `human_decisions[].material` | 待つ問いでは必ず。`file:line` や仕様の箇所 | 人が答えるための材料が要るため |
@@ -25,14 +27,16 @@
 | `rule_proposals[].examples` | `hit`（止まる変更の例）と `safe`（止まってはいけない変更の例） | ルールを入れる前に、誤って止めないかを試せるため |
 | `coverage` | 変えたファイルをすべて（2回目以降も PR 全体）。確かめたこと、結果（`issue`・`ok`・`partial`・`skipped`・`carried` 前回見て今回の変更なし）、`issue` 以外は理由（`note`）。標準とフルでは、索引の呼び出し元のうち見た数（`callers_seen`） | 網羅したかを、読む人が確かめられるため |
 | `checked_aspects` / `unchecked_aspects` | 確かめた観点と、確かめていない観点（仕様との一致、境目の値、失敗したとき、同時に届いたとき、権限など） | 同上 |
-| `pass_reasons` | マージしてよい判定のときは必ず。何を確かめて、なぜ問題ないかを2〜3つ。それぞれに `file:line` か、動かした確かめを入れる。「見つからなかった」だけは理由にならない | 「問題なし」に根拠を持たせるため |
-| `suspicions` | 止める指摘が無いときは必ず（短くは1つ、ほかは2つ以上）。疑った点ごとに `what`（何を疑ったか）・`checked`（何を確かめたか）・`why_ok`（なぜ問題ないか）・`loc`（`file:line`） | 人が「ほんとに？」と思ったとき、すぐ確かめられるようにするため |
+| `pass_reasons` | マージしてよい判定のときは必ず。何を確かめて、なぜ問題ないかを2〜3つ、根拠の形で。「見つからなかった」だけは理由にならない | 「問題なし」に根拠を持たせるため |
+| `key_fact` | マージしてよいときは必ず（見送りを除く）。安全と言える決め手の事実を1つ。段4に届かなければ、届いた段のまま書く | 安全だと言える理由の多くは1つの事実にかかっており、それを確かめれば多くの心配が一度に消えるため |
+| `suspicions` | 止める指摘が無いときは必ず（短くは1つ、ほかは2つ以上）。疑った点ごとに `what`（何を疑ったか）・`why_ok`（なぜ問題ないか）・`proof`（根拠） | 人が「ほんとに？」と思ったとき、すぐ確かめられるようにするため |
+| `design` | 標準とフルでは必ず。`summary`（全体の形の見立て、3行まで）、`map`（`owners` 状態の持ち主・`decisions` 判断の場所・`boundaries` 外のデータを確かめる所。1行以上）、`from_scratch`（`same` と、false なら `shape` と数の入った `reduces`）。triage の `design_signals` があれば、どのコースでも `signals_checked` に `{loc, status: issue か ok, note}` で全件。短くでは `signals_checked` だけでよい（人向けの形に「全体の形」は出ない） | 変更が全体の形に合うかを、好みでなく場所と数で示すため |
 | `rules_read` | triage の `rule_sources` をすべて。`{path, status: read か not_applicable, applied（当てはまった決まり）, note（当てはまらない理由）}` | repo 固有の決まりを読んだかを、読む人が確かめられるため |
 | `not_reviewed` | 判定に響く順に、見ていないこと | 人が「AI が見たはず」と思い込まないため |
 | `overview` | 2回目以降は必ず。PR 全体が目的にまだ合っているか、直し方が場当たりでないかを1〜3行 | 範囲を前回からの差分に絞っても、全体を見る目を落とさないため |
 | `previous` | 2回目以降は必ず。前回の指摘を `resolved`（直った）か `carried_over`（残っている）に、前回の同じ原因の場所を `systemic` に `{finding, loc, status: fixed か remaining}` で書く | 言われた所だけを直して、同じ原因のほかの場所が残るのを見落とさないため |
 
-人が読む欄は短く書く（症状・原因は200字、確かめ方は100字など。上限は `validate` が確かめる）。commit のハッシュは書かない。何が変わったかで書く。
+人が読む欄は短く書く（題は30字、症状・原因は200字、根拠の文は150字、動かしたものは100字、全体の形は200字など。上限は `validate` が確かめる）。commit のハッシュは書かない。何が変わったかで書く。
 
 ## 後方互換
 
@@ -70,7 +74,11 @@
       "systemic_evidence": ["src/booking/reschedule.ts:18"],
       "recommended": "systemic"
     },
-    "verified_by": "試験の予約で、管理画面の返金のあとにキャンセルを動かし、2回目の全額返金を確かめた",
+    "proof": {
+      "claim": "管理画面の返金のあとにキャンセルすると、2回目の全額返金が起きる",
+      "loc": ["src/booking/cancel.ts:11", "src/admin/refund.ts:6"], "level": 4,
+      "run": "試験の予約で、管理画面の返金のあとにキャンセルを動かした"
+    },
     "compat": "released"
   }],
   "human_decisions": [{
@@ -92,6 +100,13 @@
     { "file": "src/booking/cancel.ts", "checked": "全部読んだ", "result": "issue", "callers_seen": 3 },
     { "file": "test/admin-refund.test.ts", "checked": "読んで、試験を動かした", "result": "ok", "note": "2度押しの試験が足されている" }
   ],
+  "design": {
+    "summary": "返金の状態を書き換えるのは返金の共通処理だけで、変更もそれに沿っている",
+    "map": {
+      "owners": [{ "claim": "返金済みの額を書き換えるのは返金の共通処理だけ", "loc": ["src/billing/refund.ts:6", "src/admin/refund.ts:9"], "level": 3 }]
+    },
+    "from_scratch": { "same": true }
+  },
   "checked_aspects": ["仕様との一致", "2度押し", "ほかの返金の入口"],
   "unchecked_aspects": ["権限（この変更は触れていない）"],
   "pre_existing": ["src/billing/refund.ts:6 返金の送信が失敗しても、返金済みとして記録する"],
@@ -99,4 +114,11 @@
 }
 ```
 
-マージしてよいときは、`findings` に `must_fix` が無く、`pass_reasons` を書く。例: `"pass_reasons": ["期限の値と比べ方が、変更の前後で同じことを、両方のコードを並べて確かめた", "試験12件が通ることを動かして確かめた"]`。
+マージしてよいときは、`findings` に `must_fix` が無く、`key_fact` と `pass_reasons` と `suspicions` を書く。例:
+
+```json
+{
+  "key_fact": { "claim": "期限の値と比べ方が、変更の前後で同じ", "loc": ["src/booking/cancel.ts:14", "src/lib/date.ts:3"], "level": 4, "run": "試験『ちょうど24時間前』を含む12件を動かし、通った" },
+  "pass_reasons": [{ "claim": "消した定数を使う所が残っていない", "loc": ["src/booking/cancel.ts:3"], "level": 2 }]
+}
+```
