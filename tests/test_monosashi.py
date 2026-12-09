@@ -1333,3 +1333,175 @@ class HumanAnswers(unittest.TestCase):
         out = subprocess.run([sys.executable, SCRIPT, "validate", str(p)], capture_output=True, text=True)
         self.assertEqual(out.returncode, 1)
         self.assertIn("source.item", out.stderr)
+
+
+def run_cli(*args, home=None):
+    env = dict(os.environ, MONOSASHI_HOME=home or tempfile.mkdtemp())
+    return subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, env=env)
+
+
+class Release100Fixes(unittest.TestCase):
+    """1.0.0 の前に直した5つと、往復の確かめの順番。"""
+
+    def setUp(self):
+        self.repo = new_repo()
+        (self.repo / "README.md").write_text("# x\n", encoding="utf-8")
+        (self.repo / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "init")
+        self.base = sh(self.repo, "rev-parse", "HEAD")
+
+    # 1. 日本語のファイル名
+    def test_japanese_paths_are_not_quoted(self):
+        (self.repo / "設計").mkdir()
+        head = commit_on(self.repo, self.base, {"設計/画面.md": "一行目\n二行目\n", "app.py": "def f():\n    return 2\n"})
+        out = run_cli("triage", "--repo", str(self.repo), "--base", self.base, "--head", head)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        paths = [r["path"] for r in json.loads(out.stdout)["per_file"]]
+        self.assertIn("設計/画面.md", paths)
+        self.assertFalse(any("\\" in p or p.startswith('"') for p in paths), paths)
+        self.assertIn("設計/画面.md", m.added_lines(str(self.repo), f"{self.base}...{head}"))
+        r = result(change={"base": self.base, "head": head, "purpose": "p"}, findings=[finding(file="設計/画面.md", line=2)])
+        self.assertFalse([e for e in m.check_lines(r, str(self.repo)) if e.startswith("F1:")])
+
+    def test_unquote_path(self):
+        self.assertEqual(m.unquote_path('"\\350\\250\\255\\350\\250\\210/a b.md"'), "設計/a b.md")
+        self.assertEqual(m.unquote_path('"a\\tb\\"c.md"'), 'a\tb"c.md')
+        self.assertEqual(m.unquote_path("plain.md"), "plain.md")
+        self.assertEqual(m.diff_path('+++ "b/\\350\\250\\255.md"'), "設.md")
+        self.assertIsNone(m.diff_path("+++ /dev/null"))
+
+    def test_renamed_path_in_braces(self):
+        (self.repo / "src" / "old").mkdir(parents=True)
+        (self.repo / "src" / "old" / "f.py").write_text("x = 1\n" * 20, encoding="utf-8")
+        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "add")
+        b = sh(self.repo, "rev-parse", "HEAD")
+        sh(self.repo, "mv", "src/old", "src/new"); sh(self.repo, "commit", "-qm", "mv")
+        rows = m.numstat(str(self.repo), f"{b}...HEAD")
+        self.assertEqual([r[2] for r in rows], ["src/new/f.py"])
+
+    # 2. 画像などのバイナリ
+    def test_binary_files_do_not_crash(self):
+        sh(self.repo, "checkout", "-q", "--detach", self.base)
+        (self.repo / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe\x00\x01" * 50)
+        (self.repo / "latin.txt").write_bytes("caf\xe9\n".encode("latin-1"))
+        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "bin")
+        head = sh(self.repo, "rev-parse", "HEAD")
+        out = run_cli("triage", "--repo", str(self.repo), "--base", self.base, "--head", head)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = {r["path"]: r for r in json.loads(out.stdout)["per_file"]}
+        self.assertTrue(rows["logo.png"].get("binary"))
+        self.assertEqual(rows["logo.png"]["lines"], 0)
+        out = run_cli("index", "--repo", str(self.repo), "--base", self.base, "--head", head)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        r = result(change={"base": self.base, "head": head, "purpose": "p"}, findings=[finding(file="logo.png", line=1)])
+        self.assertFalse([e for e in m.check_lines(r, str(self.repo)) if e.startswith("F1:")])
+
+    def test_patch_id_keeps_bytes(self):
+        # UTF-8 で読めない別々のバイトを置き換えて同じに見せない（中身が違えば往復に数える）
+        a = commit_on(self.repo, self.base, {"app.py": "def f():\n    return 2\n"})
+        sh(self.repo, "checkout", "-q", "--detach", a)
+        (self.repo / "x.txt").write_bytes(b"v\xe9\n"); sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "1")
+        old = sh(self.repo, "rev-parse", "HEAD")
+        sh(self.repo, "checkout", "-q", "--detach", a)
+        (self.repo / "x.txt").write_bytes(b"v\xe8\n"); sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "2")
+        new = sh(self.repo, "rev-parse", "HEAD")
+        b = m.round_basis(str(self.repo), self.base, old, new)
+        self.assertTrue(b["counted"], b)
+        self.assertNotEqual(b["previous_patch_id"], b["patch_id"])
+
+    # 3. 保存先の名前
+    def test_repo_key_for_local_path_origin(self):
+        sh(self.repo, "remote", "add", "origin", "/Users/someone/dev/nokoru")
+        key = m.repo_key(str(self.repo))
+        self.assertFalse(key.startswith("dev__"), key)
+        self.assertTrue(key.startswith("nokoru-"), key)
+        sh(self.repo, "remote", "set-url", "origin", "file:///srv/git/nokoru.git")
+        self.assertTrue(m.repo_key(str(self.repo)).startswith("nokoru-"))
+        for url in ("https://github.com/acme/nokoru.git", "git@github.com:acme/nokoru.git", "ssh://git@github.com/acme/nokoru"):
+            sh(self.repo, "remote", "set-url", "origin", url)
+            self.assertEqual(m.repo_key(str(self.repo)), "acme__nokoru")
+
+    def test_repo_key_without_origin_is_same_in_worktree(self):
+        key = m.repo_key(str(self.repo))
+        wt = Path(tempfile.mkdtemp()) / "other-name"
+        sh(self.repo, "worktree", "add", "-q", "--detach", str(wt))
+        self.assertEqual(m.repo_key(str(wt)), key)
+        self.assertTrue(key.startswith(self.repo.name + "-"))
+
+    def test_previous_found_under_legacy_key(self):
+        sh(self.repo, "remote", "add", "origin", "/Users/someone/dev/nokoru")
+        home = Path(tempfile.mkdtemp()); old = m.HOME; m.HOME = home
+        try:
+            sh(self.repo, "checkout", "-q", "-b", "feat")
+            legacy = home / "runs" / "dev__nokoru" / "feat.json"
+            legacy.parent.mkdir(parents=True)
+            legacy.write_text(json.dumps({"round": 2, "head": self.base, "findings": []}))
+            prev, src = m.find_previous(str(self.repo), "HEAD")
+            self.assertEqual(prev["round"], 2)
+            self.assertIn("dev__nokoru", src)
+        finally:
+            m.HOME = old
+
+    # 4. 文書だけの repo の決まり
+    def test_docs_only_repo_does_not_collect_drafts_as_rules(self):
+        t = new_repo()
+        drafts = {f"draft-{i}.md": "この記事では宣伝をしない。\n必ず写真を載せる\n" for i in range(14)}
+        files = dict(drafts, **{"README.md": "下書きは必ず日付を付ける\n", "CLAUDE.md": "決まり\n"})
+        for k, v in files.items():
+            (t / k).write_text(v, encoding="utf-8")
+        sh(t, "add", "."); sh(t, "commit", "-qm", "b")
+        paths = [x["path"] for x in m.rule_sources(str(t), "main", ["draft-3.md"])]
+        self.assertEqual(sorted(paths), ["CLAUDE.md", "README.md"])
+        # 変えたのが README なら、README 自身は決まりに数えない
+        self.assertEqual([x["path"] for x in m.rule_sources(str(t), "main", ["README.md"])], ["CLAUDE.md"])
+
+    def test_code_repo_still_reads_docs_rules(self):
+        t = new_repo()
+        for k, v in {"docs/guide.md": "例外は必ず握りつぶさない\n", "notes.md": "必ず試験を足す\n", "src/a.ts": "1\n"}.items():
+            (t / k).parent.mkdir(parents=True, exist_ok=True); (t / k).write_text(v, encoding="utf-8")
+        sh(t, "add", "."); sh(t, "commit", "-qm", "b")
+        paths = [x["path"] for x in m.rule_sources(str(t), "main", ["src/a.ts"])]
+        self.assertIn("docs/guide.md", paths); self.assertIn("notes.md", paths)
+
+    # 5. 根拠に commit を示す
+    def test_commit_ref_allowed_only_in_evidence(self):
+        sha = "c5809754ea39f1d2b7e6a0c4d8b3f5e9a1c2d7e6"
+        ok = result(pass_reasons=[claim(f"前の版 commit:{sha} と同じ差分", ["src/a.ts:3"])])
+        self.assertFalse(any("ハッシュ" in e for e in m.check(ok, DEFAULT)[0]))
+        for bad in (result(pass_reasons=[claim(f"前の版 {sha[:7]} と同じ差分", ["src/a.ts:3"])]),
+                    result(findings=[finding(cause=f"commit:{sha} が変えた")])):
+            self.assertTrue(any("ハッシュ" in e for e in m.check(bad, DEFAULT)[0]))
+        many = result(pass_reasons=[claim(f"commit:{sha} commit:{sha} commit:{sha}", ["src/a.ts:3"])])
+        self.assertTrue(any("3 個" in e for e in m.check(many, DEFAULT)[0]))
+        self.assertIn("`c580975`", m.proof_text(claim(f"前の版 commit:{sha} と同じ", ["a:1"])))
+        # 40文字でも字数は7文字で数える
+        long_ = result(pass_reasons=[claim("あ" * 130 + f"commit:{sha}", ["src/a.ts:3"])])
+        self.assertFalse(any("claim が" in e for e in m.check(long_, DEFAULT)[0]))
+
+    def test_commit_ref_must_exist_and_be_reachable(self):
+        head = commit_on(self.repo, self.base, {"app.py": "def f():\n    return 2\n"})
+        other = commit_on(self.repo, self.base, {"app.py": "def f():\n    return 3\n"})
+        chg = {"base": self.base, "head": head, "purpose": "p"}
+        mk = lambda sha: result(change=chg, pass_reasons=[claim(f"前の版 commit:{sha} では1を返す", ["app.py:2"])])
+        self.assertEqual(m.check_commit_refs(mk(self.base), str(self.repo)), [])
+        self.assertTrue(m.check_commit_refs(mk("f" * 40), str(self.repo)))          # 作り話の sha
+        self.assertTrue(m.check_commit_refs(mk(other), str(self.repo)))             # head から辿れない
+        self.assertEqual(m.check_commit_refs(mk(other), str(self.repo), {"round_basis": {"previous_head": other}}), [])
+        self.assertTrue(m.check_commit_refs(mk(self.base), None))                   # --repo が無い
+        self.assertEqual(m.check_commit_refs(result(), None), [])
+
+    # 往復: 同じ head なら、GitHub にも clone の確かめにも行かない
+    def test_same_head_decided_before_github_and_shallow(self):
+        head = commit_on(self.repo, self.base, {"app.py": "def f():\n    return 2\n"})
+        (self.repo / ".git" / "shallow").write_text(self.base + "\n", encoding="utf-8")
+
+        def boom(path):
+            raise AssertionError("GitHub に聞いた: " + path)
+        b = m.decide_round(str(self.repo), "acme/x#1", head, head, boom)
+        self.assertFalse(b["counted"], b)
+        self.assertEqual(b["note"], m.SAME_HEAD_NOTE)
+        self.assertFalse(m.decide_round(str(self.repo), None, head[:12], head, boom)["counted"])
+        # 違う head は今までどおり: base.sha が取れなければ数える
+        self.assertTrue(m.decide_round(str(self.repo), None, self.base, head, lambda p: None)["counted"])
+        self.assertTrue(m.round_basis(str(self.repo), "main", self.base, head)["counted"])  # 浅い clone
+        self.assertFalse(m.round_basis(str(self.repo), "main", head, head)["counted"])

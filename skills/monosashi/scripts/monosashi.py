@@ -42,6 +42,11 @@ COMPAT = {"released": "本番に出ている物を変える。古い呼び出し
           "unreleased": "まだ本番に出していない物。後方互換のための層は要らない",
           "unknown": "本番に出ているか分からない（tag も本番の branch も無い）"}
 COVER = {"carried": "前回見た。今回の変更なし","issue": "指摘あり", "ok": "問題なし", "partial": "一部だけ見た", "skipped": "見ていない"}
+# 根拠（claim・run）の中でだけ、commit をこの決まった形で示してよい（前の版との比べを書くため）。
+# validate --repo が、手元の repo にある commit で、レビューした head の祖先か前回の head であることを確かめる。人向けの形では短い7文字で出す
+COMMIT_REF = re.compile(r"(?<![0-9A-Za-z])commit:([0-9a-f]{40})(?![0-9A-Za-z])")
+COMMIT_REF_MAX = 2  # 1つの根拠に示してよい commit の数
+EVIDENCE_TEXT = ("claim", "run")
 HASH = re.compile(r"(?<![0-9A-Za-z#])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z])")
 SEV = {"must_fix": ("🔴", "マージ前に直す"), "should_fix": ("🟡", "直すとよい"), "nit": ("⚪", "小さな改善")}
 VERDICT_JA = {"block": "このままではマージできない", "needs_human": "人が決めるまで待つ", "pass": "マージしてよい"}
@@ -66,11 +71,63 @@ def fail(msg, code=2):
 GIT_ENV = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1")
 
 
+# core.quotePath=false: 日本語などのファイル名を "\\343\\201..." の引用形にせず、そのまま出させる
+GIT_BASE = ["git", "-c", "core.quotePath=false"]
+
+
+def git_cmd(repo, *args):
+    return [*GIT_BASE, "-C", str(repo), *args]
+
+
 def git(repo, *args):
-    r = subprocess.run(["git", "-C", str(repo), *args], env=GIT_ENV, capture_output=True, text=True)
+    """git を動かし、標準出力を文字列で返す。UTF-8 で読めないバイト（画像などのバイナリ）は置き換えて読む。
+    中身の同一性を比べる所（own_patch_id）は、置き換えで別の中身が同じに見えないよう、バイトのまま扱う。"""
+    r = subprocess.run(git_cmd(repo, *args), env=GIT_ENV, capture_output=True)
     if r.returncode:
-        raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()[:200]}")
-    return r.stdout
+        raise RuntimeError(f"git {' '.join(args)}: {r.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    return r.stdout.decode("utf-8", "replace")
+
+
+def unquote_path(p):
+    """git が引用形で出したパス（"a/\\343\\201\\202.md" や タブ・引用符を含む名前）を元に戻す。引用形でなければそのまま。"""
+    if len(p) < 2 or not (p.startswith('"') and p.endswith('"')):
+        return p
+    body, out, i = p[1:-1], bytearray(), 0
+    esc = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+    while i < len(body):
+        c = body[i]
+        if c == "\\" and i + 1 < len(body):
+            n = body[i + 1]
+            if n in "01234567" and re.fullmatch(r"[0-7]{3}", body[i + 1:i + 4] or ""):
+                out.append(int(body[i + 1:i + 4], 8)); i += 4; continue
+            if n in esc:
+                out.append(esc[n]); i += 2; continue
+        out += c.encode("utf-8"); i += 1
+    return out.decode("utf-8", "replace")
+
+
+def diff_path(header, prefix="b/"):
+    """diff の「+++ b/path」（prefix="a/" なら「--- a/path」）の行から path を取る。/dev/null なら None。"""
+    p = unquote_path(header[4:].rstrip("\t"))
+    return p[len(prefix):] if p.startswith(prefix) else None
+
+
+def numstat(repo, rng, *paths):
+    """git diff --numstat を -z で読み、(足した行, 消した行, path) を返す。バイナリは行数を 0 とし、名前の変更は新しい path にする。"""
+    raw = git(repo, "diff", "--numstat", "-z", rng, "--", *paths)
+    parts, out, i = raw.split("\0"), [], 0
+    while i < len(parts):
+        row = parts[i]
+        if not row:
+            i += 1; continue
+        add, dele, path = row.split("\t", 2)
+        if path == "":  # 名前の変更: 「足す\t消す\t」の後に、元の名前と新しい名前が続く
+            path = parts[i + 2] if i + 2 < len(parts) else ""
+            i += 3
+        else:
+            i += 1
+        out.append((0 if add == "-" else int(add), 0 if dele == "-" else int(dele), path, add == "-"))
+    return out
 
 
 def load_json(path):
@@ -247,7 +304,7 @@ def weakening_signals(repo, rng):
     out, removed_tests, cur, ln = [], {}, None, 0
     for line in git(repo, "diff", "-U0", rng).splitlines():
         if line.startswith("+++ "):
-            cur = line[6:] if line.startswith("+++ b/") else None
+            cur = diff_path(line)
         elif line.startswith("@@"):
             m = re.search(r"\+(\d+)", line); ln = int(m.group(1)) if m else 0
         elif cur and line.startswith("+") and not line.startswith("+++"):
@@ -255,10 +312,9 @@ def weakening_signals(repo, rng):
                 if rx.search(line):
                     out.append({"kind": kind, "file": cur, "line": ln, "text": line[1:].strip()[:80]})
             ln += 1
-    for row in git(repo, "diff", "--numstat", rng).splitlines():
-        add, dele, path = row.split("\t", 2)
-        if classify(path) == "test" and add != "-" and int(dele) > int(add) + 5:
-            out.append({"kind": "test_removed", "file": path, "line": 1, "text": f"試験の行が {int(dele) - int(add)} 行減った"})
+    for add, dele, path, binary in numstat(repo, rng):
+        if classify(path) == "test" and not binary and dele > add + 5:
+            out.append({"kind": "test_removed", "file": path, "line": 1, "text": f"試験の行が {dele - add} 行減った"})
     old_new = {}
     for line in git(repo, "diff", "-U0", rng, "--", "*.json", "*.yml", "*.yaml", "*.toml", "*.ini", "*.cfg", "*.js", "*.cjs", "*.mjs", "*.ts").splitlines():
         m = THRESHOLD.search(line)
@@ -290,7 +346,7 @@ def guarantee_signals(repo, rng):
     removed, added = {}, {}
     for line in git(repo, "diff", "-U0", rng).splitlines():
         if line.startswith("+++ "):
-            cur = line[6:] if line.startswith("+++ b/") else None
+            cur = diff_path(line)
         elif line.startswith("@@"):
             m = re.search(r"\+(\d+)", line); ln = int(m.group(1)) if m else 0
         elif cur and cur.endswith(CODE_EXT) and line[:1] in "+-" and not line.startswith(("+++", "---")):
@@ -323,7 +379,7 @@ def guarantee_signals(repo, rng):
     cur, ln = None, 0
     for line in git(repo, "diff", "-U0", rng).splitlines():
         if line.startswith("+++ "):
-            cur = line[6:] if line.startswith("+++ b/") else None
+            cur = diff_path(line)
         elif line.startswith("@@"):
             m = re.search(r"\+(\d+)", line); ln = int(m.group(1)) if m else 0
         elif cur and line.startswith("+") and not line.startswith("+++"):
@@ -373,7 +429,7 @@ def added_lines(repo, rng):
     out, cur, ln = {}, None, 0
     for line in git(repo, "diff", "-U0", rng).splitlines():
         if line.startswith("+++ "):
-            cur = line[6:] if line.startswith("+++ b/") else None
+            cur = diff_path(line)
         elif line.startswith("@@"):
             m = re.search(r"\+(\d+)", line); ln = int(m.group(1)) if m else 0
         elif cur and line.startswith("+") and not line.startswith("+++"):
@@ -610,9 +666,15 @@ def rule_sources(repo, base, changed):
         parts = c.split("/")[:-1]
         for i in range(len(parts) + 1):
             ancestors.add("/".join(parts[:i]))
+    # コードの無い repo（文書だけの repo）では、Markdown は決まりでなく中身（下書き・記事）なので、
+    # 決まりの名前のファイル（上で拾った物）と、変えたファイルの上のフォルダの README.md だけを読む
+    docs_only = not any(f.endswith(CODE_EXT) and classify(f) == "code" for f in files)
+
     def doc_like(f):
         low = f.lower()
         d = f.rsplit("/", 1)[0] if "/" in f else ""
+        if docs_only:
+            return low.rsplit("/", 1)[-1] == "readme.md" and d in ancestors and f not in changed
         return low.endswith((".md", ".mdx")) and (low.startswith("docs/") or "/docs/" in low or d in ancestors)
     mds = sorted([f for f in files if doc_like(f) and f not in found], key=lambda f: (f.count("/"), f), reverse=True)
     for f in mds[:60]:
@@ -728,18 +790,34 @@ def guess_reader(setting, authors, me):
     return "reviewer", "commit に呼んだ人以外のものがある" if me else "呼んだ人が分からない"
 
 
+REMOTE_URL = re.compile(r"^(?:[a-z][a-z0-9+.-]*://(?:[^@/]+@)?[^/]+/|[^@/:]+@[^/:]+:)(?P<path>.+?)(?:\.git)?/*$", re.I)
+
+
+def safe_key(s):
+    """フォルダ名に使えない字を _ にする。"""
+    return re.sub(r"[^\w.-]", "_", s).strip(".") or "_"
+
+
 def repo_key(repo):
-    """結果を置く repo の名前。origin があれば owner__name、無ければフォルダ名と最初の commit。"""
+    """結果を置く repo の名前。origin がホストつきの URL（https://github.com/owner/name、git@host:owner/name）なら owner__name。
+    origin が手元のパス（/Users/me/dev/name、file:///…）や無いときは、repo のフォルダ名と最初の commit。
+    手元のパスの親フォルダ（dev など）を owner とみなして dev__name のような名前を作らないため。"""
+    name = None
     try:
         url = git(repo, "remote", "get-url", "origin").strip()
-        m = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", url)
-        if m:
-            return m.group(1).replace("/", "__")
+        m = REMOTE_URL.match(url)
+        if m and not url.lower().startswith("file:"):
+            parts = [p for p in m.group("path").split("/") if p]
+            if len(parts) >= 2:
+                return "__".join(safe_key(p) for p in parts[-2:])
+        name = re.sub(r"\.git$", "", url.rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1]) or None
     except RuntimeError:
         pass
+    if not name:  # worktree でも同じ名前になるよう、作業フォルダでなく .git の置き場所の親を使う
+        common = (Path(repo) / git(repo, "rev-parse", "--git-common-dir").strip()).resolve()
+        name = Path(common).parent.name if Path(common).name == ".git" else re.sub(r"\.git$", "", Path(common).name)
     root = git(repo, "rev-list", "--max-parents=0", "HEAD").split()[0][:12]
-    name = Path(git(repo, "rev-parse", "--show-toplevel").strip()).name
-    return f"{name}-{root}"
+    return f"{safe_key(name)}-{root}"
 
 
 def branch_of(repo, head="HEAD"):
@@ -749,8 +827,23 @@ def branch_of(repo, head="HEAD"):
     return name
 
 
+def legacy_repo_key(repo):
+    """0.13.0 までの名前の付け方。origin が手元のパスだと、親フォルダを owner とみなして dev__name になった。
+    前回の結果を探すときだけ使う（往復の数を、名前の付け方を変えたことで振り出しに戻さないため）。"""
+    try:
+        url = git(repo, "remote", "get-url", "origin").strip()
+    except RuntimeError:
+        return None
+    m = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", url)
+    return m.group(1).replace("/", "__") if m else None
+
+
+def run_file(branch):
+    return branch.replace("/", "__") + ".json"
+
+
 def run_path(repo, branch):
-    return HOME / "runs" / repo_key(repo) / (branch.replace("/", "__") + ".json")
+    return HOME / "runs" / repo_key(repo) / run_file(branch)
 
 
 def compact_run(result):
@@ -796,29 +889,34 @@ def find_previous(repo, head, explicit=None, pr=None):
         if g:
             return g, f"GitHub の PR（{pr}）"
     try:
-        path = run_path(repo, branch_of(repo, head))
+        branch = branch_of(repo, head)
+        paths = [run_path(repo, branch)]
     except RuntimeError:
         return None, None
-    if path.exists():
-        r = load_json(path)
-        return (compact_run(r) if "change" in r else r), str(path)
+    old = legacy_repo_key(repo)
+    if old and old != repo_key(repo):
+        paths.append(HOME / "runs" / old / run_file(branch))
+    for path in paths:
+        if path.exists():
+            r = load_json(path)
+            return (compact_run(r) if "change" in r else r), str(path)
     return None, None
 
 
 def is_ancestor(repo, a, b):
-    r = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", a, b], env=GIT_ENV, capture_output=True)
+    r = subprocess.run(git_cmd(repo, "merge-base", "--is-ancestor", a, b), env=GIT_ENV, capture_output=True)
     return r.returncode == 0
 
 
 def resolve_commit(repo, ref):
     """ref を commit の名前にする。手元に無ければ origin から取ってみる（force push で消えた前回の head のため）。"""
     for attempt in range(2):
-        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], env=GIT_ENV, capture_output=True, text=True)
+        r = subprocess.run(git_cmd(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"), env=GIT_ENV, capture_output=True, text=True)
         if r.returncode == 0:
             return r.stdout.strip(), attempt == 1
         if attempt == 0:
             try:
-                subprocess.run(["git", "-C", str(repo), "fetch", "--quiet", "--no-tags", "origin", ref],
+                subprocess.run(git_cmd(repo, "fetch", "--quiet", "--no-tags", "origin", ref),
                                env=GIT_ENV, capture_output=True, text=True, timeout=30)
             except (subprocess.TimeoutExpired, OSError):
                 pass
@@ -831,11 +929,15 @@ def own_patch_id(repo, base, head):
     --verbatim なので、空白・字下げ・末尾の改行の違いを別の中身とみなす。文脈行を含むので、行を別の位置へ動かした変更も別の中身になる。
     base が PR の行の3行以内を変えた rebase も別の中身になり、1往復に数える（安全な側）。"""
     mb = git(repo, "merge-base", base, head).strip()
-    diff = git(repo, "diff", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", mb, head, "--")
-    if not diff.strip():
+    # バイトのまま扱う。UTF-8 で読めないバイトを置き換えると、違う中身が同じ id になりうるため
+    d = subprocess.run(git_cmd(repo, "diff", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", mb, head, "--"),
+                       env=GIT_ENV, capture_output=True)
+    if d.returncode:
+        raise RuntimeError(f"git diff: {d.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    if not d.stdout.strip():
         return mb, None, True
-    r = subprocess.run(["git", "-C", str(repo), "patch-id", "--verbatim"], input=diff, env=GIT_ENV, capture_output=True, text=True)
-    pid = (r.stdout.split() or [""])[0] if r.returncode == 0 else ""
+    r = subprocess.run(git_cmd(repo, "patch-id", "--verbatim"), input=d.stdout, env=GIT_ENV, capture_output=True)
+    pid = (r.stdout.decode("ascii", "replace").split() or [""])[0] if r.returncode == 0 else ""
     return mb, (pid or None), False
 
 
@@ -868,7 +970,13 @@ def pr_base_sha(pr, fetch=None):
 
 def decide_round(repo, pr, prev_head, head, fetch=None):
     """往復に数えるかを決める。base は GitHub の PR の base.sha だけを使う。
-    取れないとき（--pr が無い、gh が失敗）は、手元の base ブランチは Bot が向け直せるので、比べずに1往復に数える。"""
+    取れないとき（--pr が無い、gh が失敗）は、手元の base ブランチは Bot が向け直せるので、比べずに1往復に数える。
+    前回と同じ head なら、base も clone の確かめも要らないので、GitHub に聞く前に数えないと決める。
+    同じ commit の id は同じ中身を指し、浅い clone や grafts でも変わらない（git replace は GIT_NO_REPLACE_OBJECTS で切ってある）。"""
+    same = same_head(repo, prev_head, head)
+    if same:
+        return {"counted": False, "how": ROUND_HOW, "previous_head": same, "head": same, "base_from": None,
+                "note": SAME_HEAD_NOTE}
     gh_base = pr_base_sha(pr, fetch)
     if not gh_base:
         return {"counted": True, "how": ROUND_HOW, "previous_head": prev_head, "head": None, "base_from": None,
@@ -876,6 +984,18 @@ def decide_round(repo, pr, prev_head, head, fetch=None):
     basis = round_basis(repo, gh_base, prev_head, head)
     basis["base_from"] = "GitHub の PR の base.sha"
     return basis
+
+
+SAME_HEAD_NOTE = "前回と同じ head。往復に数えない"
+
+
+def same_head(repo, prev_head, head):
+    """前回の head が commit の番号で、今の head と同じ commit を指すなら、その40文字を返す。違う・確かめられないなら None。"""
+    if not prev_head or not re.fullmatch(r"[0-9a-f]{7,40}", prev_head):
+        return None
+    ph, _ = resolve_commit(repo, prev_head)
+    cur, _ = resolve_commit(repo, head)
+    return ph if ph and ph == cur else None
 
 
 ROUND_HOW = "base を除いた差分（merge-base から head まで、文脈3行）の git patch-id --verbatim を比べた"
@@ -901,12 +1021,12 @@ def round_basis(repo, base, prev_head, head):
     out["previous_head"] = ph
     if fetched:
         out["fetched_previous"] = True
+    if ph == cur:  # 同じ commit なら、履歴の差し替えがあっても中身は同じ
+        out.update({"counted": False, "note": SAME_HEAD_NOTE})
+        return out
     tampered = history_overrides(repo)
     if tampered:
         out["note"] = f"手元の clone に履歴を差し替える物（{tampered}）があるので、中身を比べない。1往復に数えた"
-        return out
-    if ph == cur:
-        out.update({"counted": False, "note": "前回と同じ head。往復に数えない"})
         return out
     try:
         pmb, ppid, pempty = own_patch_id(repo, base, ph)
@@ -928,12 +1048,8 @@ def round_basis(repo, base, prev_head, head):
 
 def numstat_rows(repo, rng, ruler):
     rows = []
-    for line in git(repo, "diff", "--numstat", rng).splitlines():
-        add, dele, path = line.split("\t", 2)
-        if " => " in path:
-            path = path.split(" => ")[-1].strip("{}")
-        n = (0 if add == "-" else int(add)) + (0 if dele == "-" else int(dele))
-        rows.append({"path": path, "lines": n, "kind": classify(path),
+    for add, dele, path, binary in numstat(repo, rng):
+        rows.append({"path": path, "lines": add + dele, "kind": classify(path), **({"binary": True} if binary else {}),
                      "skip": bool(matches(path, ruler.get("skip_paths", []))),
                      "human": matches(path, ruler.get("human_paths", []))})
     return rows
@@ -950,15 +1066,7 @@ def load_history(repo):
 def cmd_triage(a):
     ruler = load_json(a.ruler) if a.ruler else load_json(ASSETS / "config.default.json")
     rng = f"{a.base}...{a.head}"
-    rows = []
-    for line in git(a.repo, "diff", "--numstat", rng).splitlines():
-        add, dele, path = line.split("\t", 2)
-        if " => " in path:
-            path = path.split(" => ")[-1].strip("{}")
-        n = (0 if add == "-" else int(add)) + (0 if dele == "-" else int(dele))
-        rows.append({"path": path, "lines": n, "kind": classify(path),
-                     "skip": bool(matches(path, ruler.get("skip_paths", []))),
-                     "human": matches(path, ruler.get("human_paths", []))})
+    rows = numstat_rows(a.repo, rng, ruler)
     reviewed = [r for r in rows if not r["skip"]]
     lines = sum(r["lines"] for r in reviewed)
     kinds = {r["kind"] for r in reviewed}
@@ -1035,9 +1143,9 @@ def changed_symbols(repo, rng):
     syms, cur, old, ln = {}, None, None, 0
     for line in git(repo, "diff", "-U0", rng).splitlines():
         if line.startswith("--- "):
-            old = line[6:] if line.startswith("--- a/") else None
+            old = diff_path(line, "a/")
         elif line.startswith("+++ "):
-            cur = line[6:] if line.startswith("+++ b/") else None
+            cur = diff_path(line)
         elif line.startswith("@@"):
             m = re.search(r"\+(\d+)", line); ln = int(m.group(1)) if m else 0
             ctx = line.split("@@", 2)[-1].strip()
@@ -1136,7 +1244,7 @@ def build_index(repo, base, head, ruler):
         e["other_defs"] = [d for d in defs if d != own and not d.startswith(e["file"] + ":")][:10]
         e["released"] = None if rel is None else exists_at(repo, rel, e["file"], e["name"])
         out.append(e)
-    files = [r.split("\t", 2)[2] for r in git(repo, "diff", "--numstat", rng).splitlines()]
+    files = [path for _, _, path, _ in numstat(repo, rng)]
     file_rel = {f: (None if rel is None else exists_at(repo, rel, f)) for f in files}
     return {"release_ref": rel, "release_how": rel_how, "symbols": out, "files_released": file_rel,
             "note": "名前で探した近似。型や動的な呼び出しは解いていないので、取りこぼしと誤りがありうる"}
@@ -1742,16 +1850,58 @@ def text_fields(result):
         yield "aspect", x
 
 
+def short_refs(s):
+    """根拠の中の commit:<40文字> を、読む人向けの `abc1234` にする。"""
+    return COMMIT_REF.sub(lambda m: f"`{m.group(1)[:7]}`", s or "")
+
+
 def check_text(result):
     errs = []
     for name, v in text_fields(result):
         if not isinstance(v, str):
             continue
+        if name in EVIDENCE_TEXT:
+            refs = COMMIT_REF.findall(v)
+            if len(refs) > COMMIT_REF_MAX:
+                errs.append(f"{name} に commit が {len(refs)} 個あります。1つの根拠に {COMMIT_REF_MAX} 個までにしてください: {v[:30]}…")
+            # 決まった形の commit はハッシュとして落とさない。字数は人向けの形（`abc1234` の9字）で数える
+            v = COMMIT_REF.sub("_" * 9, v)
         if name in LIMITS and len(v) > LIMITS[name]:
             errs.append(f"{name} が {len(v)} 字あります。{LIMITS[name]} 字以内に縮めてください（詳しい根拠は書かず、要点だけ）: {v[:30]}…")
         m = HASH.search(v)
         if m:
-            errs.append(f"{name} に commit のハッシュ（{m.group(0)}）があります。ハッシュでなく、何が変わったかで書いてください")
+            hint = "。前の版と比べる根拠なら、claim か run に commit:<40文字の sha> の形で書けます" if name in EVIDENCE_TEXT else ""
+            errs.append(f"{name} に commit のハッシュ（{m.group(0)}）があります。ハッシュでなく、何が変わったかで書いてください{hint}")
+    return errs
+
+
+def commit_refs(result):
+    """根拠に示した commit を (根拠の名前, sha) で返す。"""
+    for name, c in claims_of(result):
+        if isinstance(c, dict):
+            for k in EVIDENCE_TEXT:
+                for sha in COMMIT_REF.findall(c.get(k) or "" if isinstance(c.get(k), str) else ""):
+                    yield name, sha
+
+
+def check_commit_refs(result, repo, triage=None):
+    """根拠に示した commit が、作り話の sha でないかを確かめる。手元の repo にある commit で、
+    レビューした head から辿れる（祖先か head そのもの）か、triage が見つけた前回の head のときだけ通す。"""
+    refs = list(commit_refs(result))
+    if not refs:
+        return []
+    if not repo:
+        return [f"{refs[0][0]}: 根拠に commit を示すときは、validate に --repo を付けてください（commit が repo にあるかを確かめるため）"]
+    errs, head = [], result["change"].get("head") or "HEAD"
+    prev = {x for x in (((triage or {}).get("round_basis") or {}).get("previous_head"),
+                        ((triage or {}).get("previous") or {}).get("head")) if isinstance(x, str)}
+    cur, _ = resolve_commit(repo, head)
+    for name, sha in refs:
+        r = subprocess.run(git_cmd(repo, "cat-file", "-e", f"{sha}^{{commit}}"), env=GIT_ENV, capture_output=True)
+        if r.returncode:
+            errs.append(f"{name}: commit:{sha[:12]}… が repo にありません")
+        elif not (cur and is_ancestor(repo, sha, cur)) and not any(p and sha.startswith(p) for p in prev):
+            errs.append(f"{name}: commit:{sha[:12]}… は、レビューした head から辿れず、前回の head でもありません")
     return errs
 
 
@@ -1838,6 +1988,7 @@ def cmd_validate(a):
             warns.append(f"人の答え（{x.get('decision')}）を確かめられないので、その問いは待つまま残します: {(x.get('verification') or {}).get('why')}")
     if a.repo:
         errs += check_lines(result, a.repo)
+    errs += check_commit_refs(result, a.repo, triage)
     for w in warns:
         print("注意: " + w, file=sys.stderr)
     if errs:
@@ -1924,8 +2075,9 @@ def proof_text(c):
         return ""
     how = LEVEL_JA.get(c.get("level"), "")
     if c.get("run"):
-        how += f"。{clip(c['run'])}"
-    return f"{clip(c.get('claim', ''))}（{how}）" if how else clip(c.get("claim", ""))
+        how += f"。{clip(short_refs(c['run']))}"
+    text = clip(short_refs(c.get("claim", "")))
+    return f"{text}（{how}）" if how else text
 
 
 def design_block(result):
@@ -2204,7 +2356,7 @@ def commentable_lines(repo_dir, base, head):
     ln = 0
     for line in raw.splitlines():
         if line.startswith("+++ "):
-            cur = line[6:] if line.startswith("+++ b/") else None
+            cur = diff_path(line)
         elif line.startswith("@@"):
             m = re.search(r"\+(\d+)(?:,(\d+))?", line)
             ln = int(m.group(1)) if m else 0
