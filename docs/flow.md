@@ -54,8 +54,8 @@ flowchart TD
 | 呼ぶ人 | 場所 | 返す形の既定 |
 |---|---|---|
 | 人がその場で | 手元の Claude Code などで `/monosashi` | `human` |
-| Review Bot | 常駐の Bot。担当 Bot からの引き継ぎで動く | `agent` と `github`（使い始めの5本は投稿しない） |
-| 書いている AI | 担当 Bot や worker が、直しの合間に呼ぶ | `agent` |
+| レビューの Bot | 常駐の Bot。ほかの Bot や CI から頼まれて動く | `agent` と `github` |
+| 書いている AI | コードを書く AI agent が、直しの合間に呼ぶ | `agent` |
 
 ### 段ごとに動く役と使うファイル
 

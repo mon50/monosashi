@@ -31,7 +31,7 @@ ASSETS = HERE.parent / "assets"
 DEPTHS = ["skip", "light", "standard", "deep"]
 DEPTH_JA = {"skip": "見送り", "light": "短く", "standard": "標準", "deep": "フル"}
 READERS = ["author", "reviewer", "outsider"]
-# 人が読む欄の字数の上限。長い説明は読まれないため（2026-11-29 本人の指摘）
+# 人が読む欄の字数の上限。長い説明は読まれないため（2026-11-29 作者の指摘）
 LIMITS = {"title": 30, "symptom": 200, "cause": 200, "condition": 160, "impact": 120, "fix.local": 300,
           "fix.systemic": 300, "claim": 150, "run": 100, "question": 100, "reason": 160, "covers": 80,
           "change.purpose": 120, "change.summary": 160, "pre_existing": 100, "not_reviewed": 60, "triage.reason": 80,
@@ -111,6 +111,11 @@ def diff_path(header, prefix="b/"):
     """diff の「+++ b/path」（prefix="a/" なら「--- a/path」）の行から path を取る。/dev/null なら None。"""
     p = unquote_path(header[4:].rstrip("\t"))
     return p[len(prefix):] if p.startswith(prefix) else None
+
+
+def tree_files(repo, ref):
+    """ref のファイルの一覧。-z で読むので、改行や引用符を含む名前もそのまま出る。"""
+    return [f for f in git(repo, "ls-tree", "-r", "-z", "--name-only", ref).split("\0") if f]
 
 
 def numstat(repo, rng, *paths):
@@ -603,7 +608,7 @@ GUARD_RULES = {
 def guard_config(repo, head):
     """repo が型と lint の守りをどこまで機械に任せているか。足りない物をルール案にするため。"""
     try:
-        files = git(repo, "ls-tree", "-r", "--name-only", head).splitlines()
+        files = tree_files(repo, head)
     except RuntimeError:
         return {}
     names = [f for f in files if f.rsplit("/", 1)[-1] in ("tsconfig.json", "pyproject.toml", "mypy.ini", "setup.cfg", "ruff.toml", ".ruff.toml", "package.json")
@@ -647,7 +652,7 @@ RULES_MAX = 20
 def rule_sources(repo, base, changed):
     """repo の置き方に依らず、変えたファイルに効きそうな決まりを集める。近いフォルダの決まりが先。"""
     try:
-        files = git(repo, "ls-tree", "-r", "--name-only", base).splitlines()
+        files = tree_files(repo, base)
     except RuntimeError:
         return []
     found = {}
@@ -711,7 +716,7 @@ def rule_sources(repo, base, changed):
 def exemplars(repo, base, changed, per_file=2):
     """書かれていない決まりを見るため、変えたファイルと同じフォルダ・同じ種類の、変えていないファイルを選ぶ。"""
     try:
-        files = git(repo, "ls-tree", "-r", "--name-only", base).splitlines()
+        files = tree_files(repo, base)
     except RuntimeError:
         return []
     changed_set = set(changed)
@@ -737,7 +742,7 @@ def load_policies():
 def policy_signals(repo, base, ruler, history=None):
     """方針ごとの状態を base から見分ける。明示（設定）・断った・見分けた・分からない。判定には明示だけが効く。"""
     try:
-        files = git(repo, "ls-tree", "-r", "--name-only", base).splitlines()
+        files = tree_files(repo, base)
     except RuntimeError:
         files = []
     cache = {}
@@ -2579,7 +2584,7 @@ def render_github(result, commentable=None):
         body = f"**次から自動のチェックで止める案: {r['covers']}**（置き場所: {r['place']}）\n\n```\n{r['content']}\n```"
         place(f_ if r.get("diff_loc") else None, l_, body, f"次から自動のチェックで止める案: {r['covers']}（{r['place']}）")
 
-    # 要約: 判定・理由・することだけ（本人の指摘: 長い1件の投稿は要点が分からない）
+    # 要約: 判定・理由・することだけ（作者の指摘: 長い1件の投稿は要点が分からない）
     s = [f"### レビュー: {VERDICT_JA[result['verdict']]}", ""]
     if musts:
         s.append(clip(musts[0].get("impact") or musts[0]["symptom"]) + "。")

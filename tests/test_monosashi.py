@@ -1616,3 +1616,13 @@ class Versions(unittest.TestCase):
         self.assertEqual(first.group(1), m.VERSION)
         out = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
         self.assertEqual(out.stdout.strip(), f"monosashi {m.VERSION}")
+
+
+class TreeFiles(unittest.TestCase):
+    def test_odd_names_are_listed_as_is(self):
+        repo = new_repo()
+        names = ["設計/画面.md", 'a "q".md', "tab\tname.md", "new\nline.md"]
+        for n in names:
+            (repo / n).parent.mkdir(parents=True, exist_ok=True); (repo / n).write_text("x\n", encoding="utf-8")
+        sh(repo, "add", "."); sh(repo, "commit", "-qm", "b")
+        self.assertEqual(sorted(m.tree_files(str(repo), "main")), sorted(names))

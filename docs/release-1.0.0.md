@@ -40,7 +40,7 @@ See [CHANGELOG.md](https://github.com/mon50/monosashi/blob/v1.0.0/CHANGELOG.md) 
 
 ## tag を打って Release を作る手順
 
-1.0.0 の PR がマージされた後に、手元の clone で行う。所要時間は約10分。
+1.0.0 の PR がマージされた後に、手元の clone で行う。所要時間は約15分（CI を待つ約5分を含む）。
 
 1. main を最新にする。
 
@@ -60,58 +60,64 @@ See [CHANGELOG.md](https://github.com/mon50/monosashi/blob/v1.0.0/CHANGELOG.md) 
    python3 skills/monosashi/scripts/monosashi.py --version
    ```
 
-4. GitHub の Actions で、main の最新の commit の試験が緑か確かめる。
-
-   ```bash
-   gh run list --branch main --limit 1
-   ```
-
-5. `CHANGELOG.md` の `## [1.0.0] - TBD` の `TBD` を、今日の日付（例 `2026-12-10`）に書き換える。
+4. `CHANGELOG.md` の `## [1.0.0] - TBD` の `TBD` を、今日の日付に書き換える。
 
    ```bash
    sed -i.bak "s/^## \[1.0.0\] - TBD$/## [1.0.0] - $(date +%Y-%m-%d)/" CHANGELOG.md && rm CHANGELOG.md.bak
    ```
 
-6. 日付の直しを commit して main に push する（main を守る設定で直接 push できないなら、PR にしてマージする）。
+5. 日付の直しを commit して main に push する（main を守る設定で直接 push できないなら、PR にしてマージし、手順の1からやり直す）。
 
    ```bash
    git commit -am "docs: 1.0.0 の日付を書く" && git push origin main
    ```
 
-7. 注釈つきの tag を打つ。
+6. その commit の CI が終わるまで待つ。すべて緑なら次へ進む。赤なら tag を打たずに直す。
+
+   ```bash
+   gh run watch --exit-status "$(gh run list --branch main --commit "$(git rev-parse HEAD)" --limit 1 --json databaseId --jq '.[0].databaseId')"
+   ```
+
+7. 弱点の非公開の知らせを受け付ける（`SECURITY.md` が案内する窓口。今は切ってある）。Release を出す前に開いておく。
+
+   ```bash
+   gh api -X PUT repos/mon50/monosashi/private-vulnerability-reporting
+   ```
+
+8. 窓口が開いたか確かめる。`{"enabled":true}` と出ればよい。
+
+   ```bash
+   gh api repos/mon50/monosashi/private-vulnerability-reporting
+   ```
+
+9. CI が緑の commit に、注釈つきの tag を打つ。
 
    ```bash
    git tag -a v1.0.0 -m "monosashi 1.0.0"
    ```
 
-8. tag を push する。
+10. tag を push する。
 
-   ```bash
-   git push origin v1.0.0
-   ```
+    ```bash
+    git push origin v1.0.0
+    ```
 
-9. リリースノートを取り出す。
+11. リリースノートを取り出す。
 
-   ```bash
-   awk '/<!-- notes:start -->/{f=1;next}/<!-- notes:end -->/{f=0}f' docs/release-1.0.0.md > /tmp/monosashi-1.0.0-notes.md
-   ```
+    ```bash
+    awk '/<!-- notes:start -->/{f=1;next}/<!-- notes:end -->/{f=0}f' docs/release-1.0.0.md > /tmp/monosashi-1.0.0-notes.md
+    ```
 
-10. GitHub Release を作る。
+12. GitHub Release を作る。
 
     ```bash
     gh release create v1.0.0 --title "monosashi 1.0.0" --notes-file /tmp/monosashi-1.0.0-notes.md --verify-tag
     ```
 
-11. Release の画面を開いて、本文と tag を確かめる。
+13. Release の画面を開いて、本文と tag を確かめる。
 
     ```bash
     gh release view v1.0.0 --web
-    ```
-
-12. 弱点の非公開の知らせを受け付ける（`SECURITY.md` が案内する窓口。今は切ってある）。
-
-    ```bash
-    gh api -X PUT repos/mon50/monosashi/private-vulnerability-reporting
     ```
 
 ## 戻し方

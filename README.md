@@ -122,15 +122,15 @@ Some questions wait for a human (a CI workflow change, the round limit, and so o
 The workflow change is fine.
 ```
 
-- First line: `承認` (approve) or `却下` (reject), the question id (`H1`), and the PR head SHA at the time of the answer (all 40 characters). The keywords are Japanese because the parser matches them exactly. Free text may follow from line 2, but not another approve/reject line.
-- One comment answers one question.
-- If the head changes, answer again with the new SHA, even after a rebase with the same content.
+- First line: `承認` (approve) or `却下` (reject), the question id (`H1`), and the PR head SHA at the time of the answer (all 40 characters; copy it with `git rev-parse HEAD` or from the PR's Commits page). The keywords are Japanese because the parser matches them exactly. Free text may follow from line 2, but not another approve/reject line (a comment with one is rejected).
+- One comment answers one question. Two questions need two comments.
+- If the head changes, answer again with the new SHA, even after a rebase with the same content (whether the content is the same can only be computed in a local clone, and a clone can be rewritten).
 
 The reviewer copies the whole comment into `human_answers` and runs `validate --pr owner/name#12 --repo <repo>` again. `validate` reads the question id, the decision, and the SHA from the first line only. The verdict changes only when every waiting question has a verified approval.
 
-- The reviewer copies the human's comment as is and never writes an answer itself.
+- The reviewer copies the whole body of the human's comment as is and never writes an answer itself. Copying only part of it is rejected.
 - `human_approvers` comes only from `.monosashi/config.json` on the repo's default branch, fetched from GitHub. `--ruler`, the user config, the call, and the local clone cannot add approvers. If the PR's base is not the default branch, no approval counts.
-- The current head comes from the GitHub PR, not from the result file or the triage file. An approval counts only if its SHA equals the current head.
+- The current head comes from the GitHub PR. The head and `round_basis` written in the result JSON or the `--triage` file are not used. An approval counts only if its SHA equals the current head in all 40 characters. An approval of an earlier head never carries over, even after a rebase with the same content: after a push, ask for a new answer.
 - Answers given in a chat tool cannot be fetched by `validate`, so they never change the verdict.
 
 Details: "人の答えの写し方" in [`references/result.md`](skills/monosashi/references/result.md).
