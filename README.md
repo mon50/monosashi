@@ -71,6 +71,8 @@ workflow の変更はこれでよいです
 2. **review と行コメントは出どころにしない。** review（Approve や Request changes の本文）の REST API の記録には `performed_via_github_app` の欄が無く、GitHub App が書いた review を見分けられないため。出どころは PR の会話欄のコメントだけにする
 3. **認める人の一覧は、default_branch の `.monosashi/config.json` だけから読む。** PR の中で一覧を書き換えても、default_branch にマージされるまで効かない。PR の base が default_branch でないときは承認しない。一覧を書き換えたブランチへ PR の base を向け直せるため。`--ruler` や利用者の設定から足せると、レビューする側の Bot が自分を足せるため
 
+4. **往復の数は、前回の結果に頼る。** `triage` は、前回の結果（`--previous` のファイル、PR に残した印のコメント、`~/.config/monosashi/runs/` のファイル）の `round` と `head` に1を足して数える。Bot はこれらを書けるので、`round` を小さく書けば上限を逃れられる。中身の比べ（base は GitHub の PR の base の sha）は固めたが、数の出発点は守れていない
+
 区別できるようにするには、Bot に人と別の書き手を持たせる。たとえば Bot を GitHub App か別のアカウントで動かすと、Bot のコメントは `type: Bot`、App の名前つき、または別のアカウント名になり、`validate` が落とす。そうするまでは、`human_approvers` の人のトークンを Bot に使わせる限り、「人が書いた」ことは保証できない。
 
 ## 設計思想

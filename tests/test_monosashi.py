@@ -935,12 +935,15 @@ class RebaseRound(unittest.TestCase):
         return json.loads(out.stdout)
 
     def test_triage_round_and_validate_copies_basis(self):
+        # --pr が無いと GitHub の base.sha を取れないので、比べずに1往復に数える
         old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
         main2 = commit_on(self.repo, self.base0, {"far.txt": "far moved\n"})
         sh(self.repo, "branch", "-f", "main", main2)
         commit_on(self.repo, main2, {"app.py": "def f():\n    return 2\n"})
-        t = self.triage(3, old)
-        self.assertEqual(t["round"], 3); self.assertFalse(t["over_round_max"])
+        t = self.triage(2, old)
+        self.assertEqual(t["round"], 3)
+        self.assertTrue(t["round_basis"]["counted"])
+        self.assertIn("base.sha", t["round_basis"]["note"])
         tp = self.repo.parent / f"tri-{self.repo.name}.json"; tp.write_text(json.dumps(t, ensure_ascii=False))
         cov = [{"file": "app.py", "checked": "全部読んだ", "result": "ok", "note": "確かめ済み"}]
         r = result(overview="目的に合っている", previous={"resolved": [], "carried_over": [], "systemic": []}, round=3,
@@ -950,10 +953,35 @@ class RebaseRound(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         saved = json.loads(rp.read_text(encoding="utf-8"))
         self.assertEqual(saved["round"], 3)
-        self.assertFalse(saved["round_basis"]["counted"])
-        commit_on(self.repo, main2, {"app.py": "def f():\n    return 3\n"})
-        t2 = self.triage(3, old)
-        self.assertEqual(t2["round"], 4); self.assertTrue(t2["over_round_max"])
+        self.assertTrue(saved["round_basis"]["counted"])
+
+    def test_decide_round_uses_github_base_only(self):
+        old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
+        main2 = commit_on(self.repo, self.base0, {"far.txt": "far moved\n"})
+        new = commit_on(self.repo, main2, {"app.py": "def f():\n    return 2\n"})
+        gh = lambda sha: (lambda p: {"base": {"sha": sha}} if p == "repos/mon50/x/pulls/10" else None)
+        b = m.decide_round(str(self.repo), "mon50/x#10", old, new, gh(main2))
+        self.assertFalse(b["counted"], b)
+        self.assertEqual(b["base_from"], "GitHub の PR の base.sha")
+        # 中身を足した push。手元の main を今の head に向けても、GitHub の base.sha で比べるので数える
+        added = commit_on(self.repo, main2, {"app.py": "def f():\n    return 2\n", "far.txt": "far moved\nadded\n"})
+        sh(self.repo, "branch", "-f", "main", added)
+        self.assertTrue(m.decide_round(str(self.repo), "mon50/x#10", old, added, gh(main2))["counted"])
+        # base.sha が取れないとき（--pr が無い、gh が失敗）は、手元の main を見ずに数える
+        for pr, fetch in [(None, gh(main2)), ("mon50/x#10", lambda p: None)]:
+            b = m.decide_round(str(self.repo), pr, old, new, fetch)
+            self.assertTrue(b["counted"]); self.assertIn("base.sha を取れない", b["note"])
+
+    def test_shallow_clone_is_counted(self):
+        old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
+        main2 = commit_on(self.repo, self.base0, {"far.txt": "far moved\n"})
+        sh(self.repo, "branch", "-f", "main", main2)
+        new = commit_on(self.repo, main2, {"app.py": "def f():\n    return 2\n"})
+        self.assertFalse(self.basis(old, new)["counted"])
+        (self.repo / ".git" / "shallow").write_text(main2 + "\n", encoding="utf-8")
+        b = self.basis(old, new)
+        self.assertTrue(b["counted"])
+        self.assertIn("浅い clone", b["note"])
 
     def test_round_must_match_triage(self):
         errs, _ = m.check(result(round=3), DEFAULT, {"round": 2})

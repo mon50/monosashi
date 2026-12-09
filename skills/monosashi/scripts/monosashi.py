@@ -840,9 +840,11 @@ def own_patch_id(repo, base, head):
 
 
 def history_overrides(repo):
-    """git replace（refs/replace/）や grafts（info/grafts）があれば、その名前を返す。あれば中身の比べを信じない。"""
+    """浅い clone、git replace（refs/replace/）、grafts（info/grafts）があれば、その名前を返す。あれば中身の比べを信じない。"""
     found = []
     try:
+        if git(repo, "rev-parse", "--is-shallow-repository").strip() == "true":
+            found.append("浅い clone（shallow）")
         if git(repo, "for-each-ref", "--count=1", "refs/replace/").strip():
             found.append("refs/replace/")
         gp = git(repo, "rev-parse", "--git-path", "info/grafts").strip()
@@ -862,6 +864,18 @@ def pr_base_sha(pr, fetch=None):
     info = (fetch or gh_fetch)(f"repos/{m.group(1)}/{m.group(2)}/pulls/{m.group(3)}") or {}
     sha = (info.get("base") or {}).get("sha")
     return sha if sha and re.fullmatch(r"[0-9a-f]{40}", sha) else None
+
+
+def decide_round(repo, pr, prev_head, head, fetch=None):
+    """往復に数えるかを決める。base は GitHub の PR の base.sha だけを使う。
+    取れないとき（--pr が無い、gh が失敗）は、手元の base ブランチは Bot が向け直せるので、比べずに1往復に数える。"""
+    gh_base = pr_base_sha(pr, fetch)
+    if not gh_base:
+        return {"counted": True, "how": ROUND_HOW, "previous_head": prev_head, "head": None, "base_from": None,
+                "note": "GitHub の PR の base.sha を取れない（--pr が無いか、gh が失敗した）ので、中身を比べない。1往復に数えた"}
+    basis = round_basis(repo, gh_base, prev_head, head)
+    basis["base_from"] = "GitHub の PR の base.sha"
+    return basis
 
 
 ROUND_HOW = "base を除いた差分（merge-base から head まで、文脈3行）の git patch-id --verbatim を比べた"
@@ -969,9 +983,7 @@ def cmd_triage(a):
     basis = None
     if prev:
         ph = prev.get("head")
-        gh_base = pr_base_sha(a.pr)
-        basis = round_basis(a.repo, gh_base or a.base, ph, a.head)
-        basis["base_from"] = "GitHub の PR の base.sha" if gh_base else f"手元の {a.base}（--pr が無いか、GitHub から取れない）"
+        basis = decide_round(a.repo, a.pr, ph, a.head)
         rnd = int(prev.get("round", 1)) + (1 if basis["counted"] else 0)
         if ph and is_ancestor(a.repo, ph, a.head):
             srows = [r for r in numstat_rows(a.repo, f"{ph}...{a.head}", ruler) if not r["skip"]]
