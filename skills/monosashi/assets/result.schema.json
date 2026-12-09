@@ -388,11 +388,11 @@
           "decision": {
             "type": "string",
             "pattern": "^H[0-9]+$",
-            "description": "どの問い（human_decisions[].id、blocking が true の物）への答えか"
+            "description": "答えた問い。コメントの1行目の番号と同じ"
           },
           "approved": {
             "type": "boolean",
-            "description": "人が認めたか。false なら待つ問いのまま"
+            "description": "コメントの1行目が「承認」なら true、「却下」なら false"
           },
           "by": {
             "type": "string",
@@ -400,18 +400,18 @@
           },
           "at": {
             "type": "string",
-            "description": "答えた日時（ISO 8601、時差つき）。GitHub の記録と2分以内で合うこと"
+            "description": "コメントの日時（ISO 8601、時差つき）。GitHub の記録と2分以内で合うこと"
           },
           "text": {
             "type": "string",
-            "description": "答えの原文。要約せずにそのまま写す"
+            "description": "コメントの本文全体。一部だけを写さない"
           },
           "source": {
             "type": "object",
             "required": [
               "kind"
             ],
-            "description": "答えの出どころ。Orca なら item と event の番号、GitHub なら PR のコメントの URL",
+            "description": "答えの出どころ。PR の会話欄のコメントの URL（review と行コメントは使わない）。Orca の item と event も書けるが、判定は変えない",
             "properties": {
               "kind": {
                 "enum": [
@@ -427,13 +427,13 @@
               },
               "url": {
                 "type": "string",
-                "pattern": "^https://github\\.com/"
+                "pattern": "^https://github\\.com/[\\w.-]+/[\\w.-]+/(pull|issues)/\\d+#issuecomment-\\d+$"
               }
             }
           },
           "head": {
             "type": "string",
-            "description": "答えたときのレビューの head（change.head_sha）。違う head への答えは使い回せない"
+            "description": "コメントの1行目の sha。レビューした head と同じこと"
           },
           "question": {
             "type": "string",
@@ -457,6 +457,9 @@
               },
               "limit": {
                 "type": "string"
+              },
+              "approved": {
+                "type": "boolean"
               }
             }
           }

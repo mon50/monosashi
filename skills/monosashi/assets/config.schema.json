@@ -32,7 +32,7 @@
     },
     "human_approvers": {
       "type": "array",
-      "description": "人の答え（human_answers）として認める GitHub のアカウント。呼び出しで足せない",
+      "description": "人の答え（human_answers）として認める GitHub のアカウント。repo の .monosashi/config.json にだけ書く。validate は GitHub の base の版から読む",
       "items": {
         "type": "string"
       }

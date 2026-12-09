@@ -14,6 +14,7 @@
 どのコマンドも結果を標準出力に JSON か Markdown で出し、診断は標準エラーに出す。
 """
 import argparse
+import base64
 import copy
 import fnmatch
 import json
@@ -102,7 +103,7 @@ def expand_preset(layer, ignored):
 
 
 def merge_ruler(default, user, repo, call):
-    """後のものが勝つ。ただし repo が決めた block_on と human_paths は、call で減らせない。human_approvers は call で足せない。型は各層の値より先に当てる。"""
+    """後のものが勝つ。ただし repo が決めた block_on と human_paths は、call で減らせない。human_approvers は repo の層からだけ読む（validate は GitHub の base の版から読み直す）。型は各層の値より先に当てる。"""
     ruler = copy.deepcopy(default)
     ignored = []
     user, repo, call = (expand_preset(copy.deepcopy(x) if x else {}, ignored) for x in (user, repo, call))
@@ -117,6 +118,9 @@ def merge_ruler(default, user, repo, call):
         pol["decline"] = sorted(set(pol["decline"]) | set(lp.get("decline", [])))
     cp = call.pop("policies", None) or {}
     pol["decline"] = sorted(set(pol["decline"]) | set(cp.get("decline", [])))
+    if "human_approvers" in (user or {}):
+        ignored.append({"key": "human_approvers", "value": user.pop("human_approvers"),
+                        "why": "人の答えとして認める人は、base の .monosashi/config.json でだけ決める（利用者の設定では足せない）"})
     for layer in (user or {}, repo or {}):
         for k, v in layer.items():
             if k == "depth":
@@ -137,10 +141,7 @@ def merge_ruler(default, user, repo, call):
             ignored.append({"key": k, "value": v, "why": "見ないパスを、呼び出しで新しく足す指定（物差しにあるものから選ぶか、減らすだけにする）"})
             ruler[k] = sorted(set(v) & known_skip)
         elif k == "human_approvers":
-            known = {str(n).lower() for n in ruler.get("human_approvers", [])}
-            if not {str(n).lower() for n in v} <= known:
-                ignored.append({"key": k, "value": v, "why": "人の答えとして認める人を、呼び出しで新しく足す指定（減らすだけにする）"})
-            ruler[k] = [n for n in v if str(n).lower() in known]
+            ignored.append({"key": k, "value": v, "why": "人の答えとして認める人は、base の .monosashi/config.json でだけ決める"})
         elif k == "depth":
             ruler["depth"].update(v)
         else:
@@ -1108,10 +1109,12 @@ REQ = {
 }
 
 
-GH_COMMENT_URL = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+)/(?:pull|issues)/(\d+)"
-                            r"#(issuecomment|discussion_r|pullrequestreview)-?(\d+)$")
+GH_COMMENT_URL = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+)/(?:pull|issues)/(\d+)#issuecomment-(\d+)$")
+# 承認のコメントの1行目。問いの番号・認めたか・head は、この行からだけ読む（結果に Bot が書いた値は使わない）
+DECISION_LINE = re.compile(r"^\s*(承認|却下)\s+(H\d+)\s+([0-9a-f]{7,40})\s*$")
 PR_REF = re.compile(r"^([\w.-]+)/([\w.-]+)#(\d+)$")
 ANSWER_AT_SLACK = 120  # 写した日時と、GitHub が記録した日時の差として許す秒数
+APPROVERS_FILE = ".monosashi/config.json"
 BOT_SIGNS = ("Generated with [Claude Code]", "<!-- monosashi", "Co-Authored-By: Claude")
 
 
@@ -1144,7 +1147,7 @@ def check_human_answers(result):
     if not isinstance(ans, list):
         return ["human_answers は配列で書いてください"]
     blocking = {h.get("id") for h in result.get("human_decisions", []) if h.get("blocking")}
-    seen = set()
+    seen, urls = set(), set()
     for i, x in enumerate(ans):
         name = f"human_answers[{i}]"
         if not isinstance(x, dict):
@@ -1173,8 +1176,13 @@ def check_human_answers(result):
                 if not str(src.get(k) or "").strip():
                     errs.append(f"{name}: source.kind が orca なら、source.{k}（番号）を書いてください")
         elif kind == "github":
-            if not GH_COMMENT_URL.match(str(src.get("url") or "")):
-                errs.append(f"{name}: source.url は PR のコメントの URL（https://github.com/owner/name/pull/12#issuecomment-123 など）で書いてください")
+            url = str(src.get("url") or "")
+            if not GH_COMMENT_URL.match(url):
+                errs.append(f"{name}: source.url は PR の会話欄のコメントの URL（https://github.com/owner/name/pull/12#issuecomment-123）で書いてください。"
+                            "review と行コメントは出どころにしません（GitHub App が書いたかを確かめる欄が無いため）")
+            elif url in urls:
+                errs.append(f"{name}: 同じコメント（{url}）を2つの答えに使っています。1つのコメントは1つの問いへの答えです")
+            urls.add(url)
         else:
             errs.append(f"{name}: source.kind は orca か github のどちらか")
     return errs
@@ -1187,15 +1195,6 @@ def gh_fetch(path):
     try:
         return json.loads(r.stdout)
     except json.JSONDecodeError:
-        return None
-
-
-def commit_time(repo, sha):
-    if not repo:
-        return None
-    try:
-        return parse_time(git(repo, "show", "-s", "--format=%cI", f"{sha}^{{commit}}").strip())
-    except RuntimeError:
         return None
 
 
@@ -1216,35 +1215,35 @@ def same_sha(a, b):
     return len(a) >= 7 and len(b) >= 7 and (a.startswith(b) or b.startswith(a))
 
 
-def verify_answer(x, result, ruler, pr, repo, round_basis_=None, fetch=gh_fetch):
-    """1つの答えを、出どころを取りに行って確かめる。返り値は {"ok", "why", "checked"}。
+def approvers_from_base(owner, name, num, fetch=gh_fetch):
+    """人の答えとして認める人を、PR の base ブランチの .monosashi/config.json から GitHub で読む。
+    --ruler や利用者の設定（~/.config/monosashi/config.json）、手元の clone は使わない。Bot が手元で書き換えられるため。"""
+    pr = fetch(f"repos/{owner}/{name}/pulls/{num}")
+    ref = ((pr or {}).get("base") or {}).get("ref")
+    if not ref:
+        return None, "PR の base ブランチを GitHub から取れない"
+    f = fetch(f"repos/{owner}/{name}/contents/{APPROVERS_FILE}?ref={ref}")
+    if not f or not f.get("content"):
+        return [], f"base（{ref}）に {APPROVERS_FILE} が無い"
+    try:
+        cfg = json.loads(base64.b64decode(f["content"]).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return [], f"base（{ref}）の {APPROVERS_FILE} を JSON として読めない"
+    names = cfg.get("human_approvers") if isinstance(cfg, dict) else None
+    if not isinstance(names, list) or not names:
+        return [], f"base（{ref}）の {APPROVERS_FILE} に human_approvers が無い"
+    return [str(n).lower() for n in names], f"base（{ref}）の {APPROVERS_FILE}"
+
+
+def verify_answer(x, result, pr, repo, round_basis_=None, fetch=gh_fetch, approvers=None, used=None):
+    """1つの答えを、PR の会話欄のコメントを取りに行って確かめる。返り値は {"ok", "why", "checked"}。
+    問いの番号・認めたか・head は、コメントの1行目「承認 H1 <sha>」（認めないなら「却下 H1 <sha>」）からだけ読む。
     確かめられない物（Orca の event、PR が分からない、gh が使えないなど）は ok: false で、問いは待つまま残る。"""
     checked = []
 
     def no(why):
         return {"ok": False, "why": why, "checked": checked}
 
-    approvers = [str(n).lower() for n in ruler.get("human_approvers") or []]
-    if not approvers:
-        return no("物差しに human_approvers（人の答えとして認める GitHub のアカウント）が無い")
-    by = str(x.get("by") or "").strip()
-    if by.lower() not in approvers:
-        return no(f"by（{by}）が、物差しの human_approvers にいない")
-    checked.append("by が human_approvers にいる")
-    q = {h.get("id"): h for h in result.get("human_decisions", [])}.get(x.get("decision")) or {}
-    if (x.get("question") or "").strip() != (q.get("question") or "").strip():
-        return no("question が、今回の問いの原文と違う（前の回や別の問いへの答え）")
-    checked.append("question が今回の問いの原文と同じ")
-    cur = current_head(result, repo)
-    if not cur:
-        return no("レビューした head の commit の番号が分からない（--repo を渡すか、save した結果を使う）")
-    heads = [cur]
-    rb = round_basis_ or result.get("round_basis") or {}
-    if rb.get("counted") is False and rb.get("previous_head"):
-        heads.append(rb["previous_head"])  # 中身が同じ rebase の前の head への答えは、同じ回の答え
-    if not any(same_sha(x.get("head"), h) for h in heads):
-        return no("head が、レビューした head と違う（前の回の答え。変更のあとに、もう一度答えてもらう）")
-    checked.append("head がレビューした head と同じ")
     src = x.get("source") or {}
     if src.get("kind") != "github":
         return no("Orca の event は validate から取りに行けないので、確かめられない。PR のコメントで答えてもらう")
@@ -1254,26 +1253,25 @@ def verify_answer(x, result, ruler, pr, repo, round_basis_=None, fetch=gh_fetch)
         return no("どの PR のレビューか分からない（validate --pr owner/name#12 か change.pr）")
     m = GH_COMMENT_URL.match(src.get("url") or "")
     if not m:
-        return no("source.url が PR のコメントの URL でない")
-    owner, name, num, typ, cid = m.groups()
+        return no("source.url が PR の会話欄のコメントの URL でない（review と行コメントは出どころにしない）")
+    owner, name, num, cid = m.groups()
     if (owner.lower(), name.lower(), num) != (pm.group(1).lower(), pm.group(2).lower(), pm.group(3)):
         return no(f"source.url が、このレビューの PR（{target}）のコメントでない")
     checked.append("URL がこの PR のもの")
-    if typ == "issuecomment":
-        c = fetch(f"repos/{owner}/{name}/issues/comments/{cid}")
-        belongs = bool(c) and str(c.get("issue_url", "")).rstrip("/").endswith(f"/issues/{num}")
-        created = (c or {}).get("created_at")
-    elif typ == "discussion_r":
-        c = fetch(f"repos/{owner}/{name}/pulls/comments/{cid}")
-        belongs = bool(c) and str(c.get("pull_request_url", "")).rstrip("/").endswith(f"/pulls/{num}")
-        created = (c or {}).get("created_at")
+    if approvers is None:
+        approvers, how = approvers_from_base(owner, name, num, fetch)
     else:
-        c = fetch(f"repos/{owner}/{name}/pulls/{num}/reviews/{cid}")
-        belongs = bool(c)
-        created = (c or {}).get("submitted_at")
+        how = "渡された一覧"
+    if not approvers:
+        return no(f"人の答えとして認める人が決まっていない（{how}）")
+    by = str(x.get("by") or "").strip()
+    if by.lower() not in approvers:
+        return no(f"by（{by}）が、{how} の human_approvers にいない")
+    checked.append(f"by が {how} の human_approvers にいる")
+    c = fetch(f"repos/{owner}/{name}/issues/comments/{cid}")
     if not c:
         return no("GitHub からコメントを取れない（gh が使えない、消された、番号が違う）")
-    if not belongs:
+    if not str(c.get("issue_url", "")).rstrip("/").endswith(f"/issues/{num}"):
         return no("コメントが、URL の PR のものでない")
     user = c.get("user") or {}
     if str(user.get("login", "")).lower() != by.lower():
@@ -1281,34 +1279,58 @@ def verify_answer(x, result, ruler, pr, repo, round_basis_=None, fetch=gh_fetch)
     if user.get("type") != "User" or c.get("performed_via_github_app"):
         return no("コメントが Bot か GitHub App から書かれている")
     checked.append("書いた人が by と同じで、type が User、GitHub App を通していない")
-    body = c.get("body") or ""
-    norm = lambda t: " ".join(t.split())
-    if not norm(x.get("text") or "") or norm(x.get("text") or "") not in norm(body):
-        return no("コメントの本文に、text（答えの原文）が無い")
+    body = (c.get("body") or "").replace("\r\n", "\n")
+    if (x.get("text") or "").replace("\r\n", "\n").strip() != body.strip():
+        return no("text が、コメントの本文全体と一致しない（一部だけを写さない）")
     if any(sign in body for sign in BOT_SIGNS):
         return no("コメントに、AI が書いた印（Generated with Claude Code など）がある")
-    checked.append("本文に text がある")
-    ct, at = parse_time(created), parse_time(x.get("at"))
+    checked.append("text がコメントの本文全体と一致する")
+    lm = DECISION_LINE.match(body.strip().split("\n", 1)[0])
+    if not lm:
+        return no("コメントの1行目が「承認 H1 <head の sha>」か「却下 H1 <head の sha>」の形でない")
+    verb, qid, sha = lm.groups()
+    approved = verb == "承認"
+    if qid != x.get("decision"):
+        return no(f"コメントは {qid} への答えで、decision（{x.get('decision')}）と違う")
+    if approved is not x.get("approved"):
+        return no(f"コメントは「{verb}」で、approved（{x.get('approved')}）と違う")
+    checked.append(f"1行目が「{verb} {qid} <sha>」")
+    q = {h.get("id"): h for h in result.get("human_decisions", [])}.get(qid) or {}
+    if (x.get("question") or "").strip() != (q.get("question") or "").strip():
+        return no("question が、今回の問いの原文と違う（前の回や別の問いへの答え）")
+    cur = current_head(result, repo)
+    if not cur:
+        return no("レビューした head の commit の番号が分からない（--repo を渡すか、save した結果を使う）")
+    heads = [cur]
+    rb = round_basis_ or result.get("round_basis") or {}
+    if rb.get("counted") is False and rb.get("previous_head"):
+        heads.append(rb["previous_head"])  # 中身が同じ rebase の前の head への答えは、同じ回の答え
+    if not any(same_sha(sha, h) for h in heads):
+        return no(f"1行目の sha（{sha}）が、レビューした head と違う（前の回の答え。今の head でもう一度答えてもらう）")
+    if not same_sha(x.get("head"), sha):
+        return no("head が、コメントの1行目の sha と違う")
+    checked.append("1行目の sha がレビューした head と同じ")
+    ct, at = parse_time(c.get("created_at")), parse_time(x.get("at"))
     if not ct or not at or abs((ct - at).total_seconds()) > ANSWER_AT_SLACK:
-        return no(f"at（{x.get('at')}）が、GitHub の記録（{created}）と合わない")
+        return no(f"at（{x.get('at')}）が、GitHub の記録（{c.get('created_at')}）と合わない")
     checked.append("at が GitHub の記録と合う")
-    ht = commit_time(repo, x.get("head"))
-    if not ht:
-        return no("head の commit の日時が分からない（--repo を渡す）")
-    if ct <= ht:
-        return no("コメントが、head の commit より前に書かれている（前の回の答え）")
-    checked.append("head の commit のあとに書かれた")
-    return {"ok": True, "why": "", "checked": checked,
-            "limit": "GitHub の記録では、同じアカウントの人の手の投稿と、そのアカウントの gh を使う Bot の投稿を区別できない"}
+    if used is not None:
+        if cid in used:
+            return no("同じコメントを、ほかの問いへの答えにも使っている")
+        used.add(cid)
+    return {"ok": True, "approved": approved, "why": "", "checked": checked,
+            "limit": "その人のトークン（PAT や gh などの OAuth）を持つ道具の投稿と、その人の手の投稿は区別できない"}
 
 
-def verify_answers(result, ruler, pr=None, repo=None, round_basis_=None, fetch=gh_fetch):
-    """すべての答えを確かめ、verification を書き直す。結果のファイルに書かれていた verification は信じない。"""
+def verify_answers(result, ruler=None, pr=None, repo=None, round_basis_=None, fetch=gh_fetch, approvers=None):
+    """すべての答えを確かめ、verification を書き直す。結果のファイルに書かれていた verification は信じない。
+    ruler は使わない（human_approvers は PR の base の .monosashi/config.json からだけ読む）。approvers は試験用。"""
+    used = set()
     for x in result.get("human_answers") or []:
         if isinstance(x, dict):
             x.pop("verification", None)
             try:
-                x["verification"] = verify_answer(x, result, ruler, pr, repo, round_basis_, fetch)
+                x["verification"] = verify_answer(x, result, pr, repo, round_basis_, fetch, approvers, used)
             except Exception as e:  # 形の崩れた答えは check_human_answers が落とす。ここでは待つまま残す
                 x["verification"] = {"ok": False, "why": f"確かめる途中で失敗した（{type(e).__name__}）", "checked": []}
     return result

@@ -923,8 +923,10 @@ class RebaseRound(unittest.TestCase):
 
 
 Q = "workflow の変更を入れてよいか"
+Q2 = "往復を続けてよいか"
 PR = "mon50/x#10"
 URL = "https://github.com/mon50/x/pull/10#issuecomment-555"
+URL2 = "https://github.com/mon50/x/pull/10#issuecomment-556"
 
 
 def wait_q(i="H1", kind="human_required_path", q=Q):
@@ -933,58 +935,150 @@ def wait_q(i="H1", kind="human_required_path", q=Q):
 
 
 class HumanAnswers(unittest.TestCase):
-    """needs_human の問いに人が答えたら、出どころつきで結果に写し、validate が GitHub から取りに行って確かめる。"""
+    """待つ問いに人が「承認 H1 <sha>」のコメントで答えたら、本文ごと結果に写し、validate が GitHub から取りに行って確かめる。"""
 
     def setUp(self):
         self.repo = new_repo()
         (self.repo / "src").mkdir()
         for n in ("a.ts", "b.ts"):
             (self.repo / "src" / n).write_text("x\n" * 10, encoding="utf-8")
-        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "c", "--date", "2026-12-09T09:00:00+09:00")
-        subprocess.run(["git", "-C", str(self.repo), "commit", "-q", "--amend", "--no-edit"], check=True,
-                       env=dict(os.environ, GIT_COMMITTER_DATE="2026-12-09T09:00:00+09:00"))
+        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "c")
         self.head = sh(self.repo, "rev-parse", "HEAD")
-        self.ruler = dict(DEFAULT, human_approvers=["mon50"])
-        self.comment = {"user": {"login": "mon50", "type": "User"}, "performed_via_github_app": None,
-                        "body": "よいです。workflow の変更を入れてください", "created_at": "2026-12-09T01:12:30Z",
-                        "issue_url": "https://api.github.com/repos/mon50/x/issues/10"}
+        self.approvers_cfg = {"human_approvers": ["mon50"]}
+        self.comments = {"555": self.comment(f"承認 H1 {self.head[:7]}\nworkflow の変更はこれでよいです"),
+                         "556": self.comment(f"承認 H2 {self.head[:7]}\n続けてよいです")}
+        self.calls = []
 
-    def answer(self, i="H1", **kw):
-        a = {"decision": i, "approved": True, "by": "mon50", "at": "2026-12-09T10:12:00+09:00", "text": "よいです",
-             "head": self.head, "question": Q, "source": {"kind": "github", "url": URL}}
-        a.update(kw)
-        return a
+    def comment(self, body, login="mon50", typ="User", app=None, at="2026-12-09T01:12:30Z"):
+        return {"user": {"login": login, "type": typ}, "performed_via_github_app": app, "body": body,
+                "created_at": at, "issue_url": "https://api.github.com/repos/mon50/x/issues/10"}
 
     def fetch(self, path):
-        return self.comment if path == "repos/mon50/x/issues/comments/555" else None
+        self.calls.append(path)
+        if path == "repos/mon50/x/pulls/10":
+            return {"base": {"ref": "main"}}
+        if path == "repos/mon50/x/contents/.monosashi/config.json?ref=main":
+            if self.approvers_cfg is None:
+                return None
+            raw = json.dumps(self.approvers_cfg).encode("utf-8")
+            return {"content": __import__("base64").b64encode(raw).decode("ascii")}
+        cid = path.rsplit("/", 1)[-1]
+        if path.startswith("repos/mon50/x/issues/comments/") and cid in self.comments:
+            return self.comments[cid]
+        return None
+
+    def answer(self, i="H1", cid="555", **kw):
+        c = self.comments[cid]
+        a = {"decision": i, "approved": True, "by": "mon50", "at": "2026-12-09T10:12:00+09:00", "text": c["body"],
+             "head": self.head[:7], "question": Q if i == "H1" else Q2,
+             "source": {"kind": "github", "url": f"https://github.com/mon50/x/pull/10#issuecomment-{cid}"}}
+        a.update(kw)
+        return a
 
     def res(self, answers, qs=None):
         r = result(human_decisions=qs or [wait_q()], human_answers=answers)
         r["change"]["head_sha"] = self.head
         return r
 
-    def run_v(self, r, pr=PR, ruler=None):
-        m.verify_answers(r, ruler or self.ruler, pr, str(self.repo), None, self.fetch)
-        return m.check(r, ruler or self.ruler)[0], m.verdict_of(r, ruler or self.ruler)
+    def run_v(self, r, pr=PR, ruler=DEFAULT, rb=None):
+        m.verify_answers(r, ruler, pr, str(self.repo), rb, self.fetch)
+        return m.check(r, ruler)[0], m.verdict_of(r, ruler)
 
-    def why(self, r):
-        return r["human_answers"][0]["verification"]["why"]
+    def why(self, r, i=0):
+        return r["human_answers"][i]["verification"]["why"]
 
     def test_without_answers_is_unchanged(self):
         r = result(human_decisions=[wait_q()])
         self.assertEqual(m.check(r, DEFAULT)[0], [])
         self.assertEqual(m.verdict_of(r, DEFAULT), "needs_human")
 
-    def test_verified_answer_allows_pass(self):
+    def test_verified_approval_allows_pass(self):
         r = self.res([self.answer()])
-        errs, v = self.run_v(r)
-        self.assertEqual((errs, v), ([], "pass"))
-        self.assertTrue(r["human_answers"][0]["verification"]["ok"])
+        self.assertEqual(self.run_v(r), ([], "pass"))
+        v = r["human_answers"][0]["verification"]
+        self.assertTrue(v["ok"]); self.assertTrue(v["approved"])
 
     def test_preset_verification_is_not_trusted(self):
-        r = self.res([self.answer(verification={"ok": True})])
-        m.verify_answers(r, DEFAULT, PR, str(self.repo), None, self.fetch)  # human_approvers が空
-        self.assertEqual(m.verdict_of(r, DEFAULT), "needs_human")
+        self.approvers_cfg = None
+        r = self.res([self.answer(verification={"ok": True, "approved": True})])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+
+    def test_negation_partial_text_keeps_waiting(self):
+        self.comments["555"] = self.comment("よいですか？と聞かれたら、まだよくないです。直してください")
+        r = self.res([self.answer(text="よいです")])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("本文全体", self.why(r))
+        r = self.res([self.answer()])  # 本文全体を写しても、1行目が承認の形でない
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("1行目", self.why(r))
+
+    def test_one_char_text_keeps_waiting(self):
+        r = self.res([self.answer(text="め")])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+
+    def test_answer_to_other_question_keeps_waiting(self):
+        r = self.res([self.answer("H1", cid="556")], [wait_q("H1"), wait_q("H2", "not_converging", Q2)])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("H2 への答え", self.why(r))
+
+    def test_rejection_line(self):
+        self.comments["555"] = self.comment(f"却下 H1 {self.head[:7]}\nまだです")
+        r = self.res([self.answer()])  # Bot が approved: true と書いても、1行目は却下
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("却下", self.why(r))
+        r = self.res([self.answer(approved=False)])
+        self.assertEqual(self.run_v(r), ([], "needs_human"))
+        self.assertTrue(r["human_answers"][0]["verification"]["ok"])
+        g = m.render_github(dict(r, verdict="needs_human"))["summary"]
+        self.assertIn("- [ ] 人の答え", g)
+        self.assertNotIn("- [x]", g)
+
+    def test_one_comment_for_two_questions(self):
+        qs = [wait_q("H1"), wait_q("H2", "not_converging", Q2)]
+        errs, v = self.run_v(self.res([self.answer("H1"), self.answer("H2", question=Q2)], qs))
+        self.assertTrue(any("同じコメント" in e for e in errs), errs)
+        # URL の書き方を変えて同じコメントを指しても、2つ目は使えない
+        a2 = self.answer("H2", question=Q2, source={"kind": "github", "url": "https://github.com/mon50/x/issues/10#issuecomment-555"})
+        r = self.res([self.answer("H1"), a2], qs)
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+
+    def test_every_waiting_question_needs_an_answer(self):
+        qs = [wait_q("H1"), wait_q("H2", "not_converging", Q2)]
+        r = self.res([self.answer("H1")], qs)
+        self.assertEqual(self.run_v(r), ([], "needs_human"))
+        r = self.res([self.answer("H1"), self.answer("H2", cid="556")], qs)
+        self.assertEqual(self.run_v(r), ([], "pass"))
+
+    def test_commit_dated_before_comment_but_pushed_after(self):
+        # 手元で commit（日時は承認より前）→ 人が前の head に承認 → push。新しい head への答えにはならない
+        old = self.head
+        (self.repo / ".github").mkdir(); (self.repo / ".github/ci.yml").write_text("x\n", encoding="utf-8")
+        sh(self.repo, "add", ".")
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "workflow again"], check=True,
+                       env=dict(os.environ, GIT_COMMITTER_DATE="2026-12-09T00:00:00Z", GIT_AUTHOR_DATE="2026-12-09T00:00:00Z"))
+        new = sh(self.repo, "rev-parse", "HEAD")
+        for head in (old[:7], new[:7]):
+            r = self.res([self.answer(head=head)])
+            r["change"]["head_sha"] = new
+            self.assertEqual(self.run_v(r)[1], "needs_human", head)
+        self.assertIn("レビューした head と違う", self.why(r))
+        # 中身が同じ rebase の前の head への承認は、同じ回として使える
+        r = self.res([self.answer(head=old[:7])])
+        r["change"]["head_sha"] = new
+        self.assertEqual(self.run_v(r, rb={"counted": False, "previous_head": old})[1], "pass")
+
+    def test_previous_round_question_keeps_waiting(self):
+        r = self.res([self.answer(question="前の回の別の問い")])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("前の回", self.why(r))
+
+    def test_review_and_line_comment_sources_fail(self):
+        for url in ["https://github.com/mon50/x/pull/10#pullrequestreview-777",
+                    "https://github.com/mon50/x/pull/10#discussion_r888"]:
+            errs, v = self.run_v(self.res([self.answer(source={"kind": "github", "url": url})]))
+            self.assertTrue(any("review" in e for e in errs), (url, errs))
+            self.assertEqual(v, "needs_human")
+        self.assertFalse(any("reviews" in c or "pulls/comments" in c for c in self.calls))
 
     def test_unverifiable_cases_keep_waiting(self):
         cases = {
@@ -992,9 +1086,7 @@ class HumanAnswers(unittest.TestCase):
             "このレビューの PR": dict(source={"kind": "github", "url": "https://github.com/mon50/other/pull/3#issuecomment-555"}),
             "Orca": dict(source={"kind": "orca", "item": "item_12", "event": "34"}),
             "GitHub の記録": dict(at="2001-01-01T00:00:00+00:00"),
-            "text": dict(text="だめです"),
-            "前の回": dict(question="前の回の別の問い"),
-            "レビューした head と違う": dict(head="1" * 40),
+            "1行目の sha と違う": dict(head="1234567"),
         }
         for want, kw in cases.items():
             r = self.res([self.answer(**kw)])
@@ -1002,70 +1094,43 @@ class HumanAnswers(unittest.TestCase):
             self.assertEqual(errs, [], (want, errs))
             self.assertEqual(v, "needs_human", want)
             self.assertIn(want, self.why(r), want)
+        r = self.res([self.answer()])
+        self.assertEqual(self.run_v(r, pr=None)[1], "needs_human")
+
+    def test_approvers_only_from_base_config(self):
+        # ruler（--ruler）や利用者の設定に書いても効かない。base の .monosashi/config.json だけ
+        self.approvers_cfg = None
+        r = self.res([self.answer()])
+        self.assertEqual(self.run_v(r, ruler=dict(DEFAULT, human_approvers=["mon50"]))[1], "needs_human")
+        self.assertIn(".monosashi/config.json", self.why(r))
+        self.approvers_cfg = {"human_approvers": ["someone"]}
+        r = self.res([self.answer()])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        mr = m.merge_ruler(DEFAULT, {"human_approvers": ["claude-bot"]}, {"human_approvers": ["mon50"]}, {"human_approvers": ["mon50", "claude-bot"]})
+        self.assertEqual(mr["human_approvers"], ["mon50"])
+        self.assertEqual([x["key"] for x in mr["ignored"]], ["human_approvers", "human_approvers"])
 
     def test_bot_authors_keep_waiting(self):
         for login, typ, app in [("Claude Code", "User", None), ("github-actions[bot]", "Bot", None),
                                 ("Copilot", "Bot", None), ("claude-bot", "User", None), ("monosashi-bot", "User", None),
                                 ("mon50", "Bot", None), ("mon50", "User", {"slug": "some-app"})]:
-            self.comment["user"] = {"login": login, "type": typ}
-            self.comment["performed_via_github_app"] = app
+            self.comments["555"] = self.comment(f"承認 H1 {self.head[:7]}", login, typ, app)
             r = self.res([self.answer()])
             self.assertEqual(self.run_v(r)[1], "needs_human", login)
-            self.assertFalse(r["human_answers"][0]["verification"]["ok"])
         for name in ["Claude Code", "github-actions", "Copilot", "claude-bot", "monosashi-bot"]:
             r = self.res([self.answer(by=name)])
             self.assertEqual(self.run_v(r)[1], "needs_human", name)
 
     def test_ai_signature_keeps_waiting(self):
-        self.comment["body"] = "よいです\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)"
+        self.comments["555"] = self.comment(f"承認 H1 {self.head[:7]}\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")
         r = self.res([self.answer()])
         self.assertEqual(self.run_v(r)[1], "needs_human")
-
-    def test_comment_before_head_keeps_waiting(self):
-        self.comment["created_at"] = "2026-12-08T23:00:00Z"  # head の commit（09:00 JST）より前
-        r = self.res([self.answer(at="2026-12-09T08:00:00+09:00")])
-        self.assertEqual(self.run_v(r)[1], "needs_human")
-        self.assertIn("前の回", self.why(r))
-
-    def test_reused_answer_from_previous_round(self):
-        old_head = self.head
-        (self.repo / ".github").mkdir(); (self.repo / ".github/ci.yml").write_text("x\n", encoding="utf-8")
-        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "workflow again")
-        new_head = sh(self.repo, "rev-parse", "HEAD")
-        r = self.res([self.answer(head=old_head)])
-        r["change"]["head_sha"] = new_head
-        self.assertEqual(self.run_v(r)[1], "needs_human")
-        self.assertIn("前の回", self.why(r))
-        # 中身が同じ rebase の前の head への答えは、同じ回として使える
-        r = self.res([self.answer(head=old_head)])
-        r["change"]["head_sha"] = new_head
-        self.comment["created_at"] = "2026-12-09T01:12:30Z"
-        m.verify_answers(r, self.ruler, PR, str(self.repo), {"counted": False, "previous_head": old_head}, self.fetch)
-        self.assertTrue(r["human_answers"][0]["verification"]["ok"], self.why(r))
-
-    def test_no_pr_keeps_waiting(self):
-        r = self.res([self.answer()])
-        self.assertEqual(self.run_v(r, pr=None)[1], "needs_human")
-
-    def test_every_waiting_question_needs_an_answer(self):
-        qs = [wait_q("H1"), wait_q("H2", "not_converging", "往復を続けてよいか")]
-        r = self.res([self.answer("H1")], qs)
-        self.assertEqual(self.run_v(r), ([], "needs_human"))
-        r = self.res([self.answer("H1"), self.answer("H2", question="往復を続けてよいか")], qs)
-        self.assertEqual(self.run_v(r), ([], "pass"))
-
-    def test_rejected_answer_keeps_waiting(self):
-        r = self.res([self.answer(approved=False)])
-        self.assertEqual(self.run_v(r), ([], "needs_human"))
-        g = m.render_github(dict(r, verdict="needs_human"))["summary"]
-        self.assertIn("- [ ] 人の答え", g)
-        self.assertNotIn("- [x]", g)
 
     def test_bad_answers_fail(self):
         cases = {
             "source": self.answer(source={}),
             "source.event": self.answer(source={"kind": "orca", "item": "item_12", "event": ""}),
-            "対応しません": self.answer("H9"),
+            "対応しません": self.answer("H9", question=Q),
             "text": self.answer(text=""),
             "head": self.answer(head=""),
             "question": self.answer(question=""),
@@ -1083,18 +1148,13 @@ class HumanAnswers(unittest.TestCase):
         self.assertTrue(any("対応しません" in e for e in errs))
 
     def test_duplicate_answer_fails(self):
-        errs, _ = self.run_v(self.res([self.answer(), self.answer()]))
+        errs, _ = self.run_v(self.res([self.answer(), self.answer(cid="556")]))
         self.assertTrue(any("2つ" in e for e in errs))
-
-    def test_call_cannot_add_approvers(self):
-        r = m.merge_ruler(DEFAULT, {"human_approvers": ["mon50"]}, {}, {"human_approvers": ["mon50", "claude-bot"]})
-        self.assertEqual(r["human_approvers"], ["mon50"])
-        self.assertEqual(r["ignored"][0]["key"], "human_approvers")
 
     def test_render(self):
         r = self.res([self.answer()])
         self.run_v(r)
-        r["verdict"] = m.verdict_of(r, self.ruler)
+        r["verdict"] = m.verdict_of(r, DEFAULT)
         h = m.render_human(r)
         self.assertIn("人が決めたこと", h)
         self.assertIn("出どころを確かめた", h)
@@ -1102,7 +1162,7 @@ class HumanAnswers(unittest.TestCase):
         self.assertIn("- [x] 人の答え", m.render_github(r)["summary"])
         self.assertEqual(m.render_agent(r)["wait_for_human"], [])
 
-    def test_validate_cli_without_gh_keeps_waiting(self):
+    def test_validate_cli_without_pr_keeps_waiting(self):
         d = Path(tempfile.mkdtemp())
         r = self.res([self.answer(verification={"ok": True})])
         p = d / "r.json"; p.write_text(json.dumps(r, ensure_ascii=False))
