@@ -924,21 +924,104 @@ def resolve_commit(repo, ref):
 
 
 def own_patch_id(repo, base, head):
-    """base を除いた、この変更だけの差分の指紋。merge-base から head までを文脈3行つきで出し、git patch-id --verbatim に通す。
-    返り値は (merge-base, id, 差分が空か)。id は失敗したとき None。
-    --verbatim なので、空白・字下げ・末尾の改行の違いを別の中身とみなす。文脈行を含むので、行を別の位置へ動かした変更も別の中身になる。
-    base が PR の行の3行以内を変えた rebase も別の中身になり、1往復に数える（安全な側）。"""
+    """base を除いた、この変更だけの差分（merge-base から head まで、文脈なし）と、その git patch-id --verbatim。
+    返り値は (merge-base, id, 差分が空か, 差分のバイト)。id は失敗したとき None。
+    文脈を含めないので、base が PR の行の隣を変えただけの rebase で id が変わらない。
+    --verbatim なので、空白・字下げ・末尾の改行の違いは別の中身とみなす。行の位置は same_placement で別に比べる。"""
     mb = git(repo, "merge-base", base, head).strip()
     # バイトのまま扱う。UTF-8 で読めないバイトを置き換えると、違う中身が同じ id になりうるため
-    d = subprocess.run(git_cmd(repo, "diff", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", mb, head, "--"),
+    d = subprocess.run(git_cmd(repo, "diff", "-U0", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", mb, head, "--"),
                        env=GIT_ENV, capture_output=True)
     if d.returncode:
         raise RuntimeError(f"git diff: {d.stderr.decode('utf-8', 'replace').strip()[:200]}")
     if not d.stdout.strip():
-        return mb, None, True
+        return mb, None, True, b""
     r = subprocess.run(git_cmd(repo, "patch-id", "--verbatim"), input=d.stdout, env=GIT_ENV, capture_output=True)
     pid = (r.stdout.decode("ascii", "replace").split() or [""])[0] if r.returncode == 0 else ""
-    return mb, (pid or None), False
+    return mb, (pid or None), False, d.stdout
+
+
+HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def parse_u0(raw):
+    """文脈なしの差分を、ファイルごとの {head: 見出しの行, old, new, binary, hunks: [(新しい側の開始, 行数, 中身)]} にする。
+    見出しから index の行（blob の id は base で変わる）を除く。バイナリは index の行を残す（中身の違いを見るため）。"""
+    files, cur = [], None
+    for line in raw.split(b"\n"):
+        if line.startswith(b"diff --git "):
+            cur = {"head": [line], "old": None, "new": None, "binary": False, "hunks": [], "index": None}
+            files.append(cur)
+        elif cur is None:
+            continue
+        elif not cur["hunks"] and not line.startswith(b"@@"):
+            text = line.decode("utf-8", "replace")
+            if line.startswith(b"index "):
+                cur["index"] = line
+                continue
+            if line.startswith(b"--- "):
+                cur["old"] = diff_path(text, "a/")
+            elif line.startswith(b"+++ "):
+                cur["new"] = diff_path(text)
+            elif line.startswith(b"Binary files ") or line.startswith(b"GIT binary patch"):
+                cur["binary"] = True
+            cur["head"].append(line)
+        elif line.startswith(b"@@"):
+            m = HUNK.match(line)
+            c, d = int(m.group(3)), (1 if m.group(4) is None else int(m.group(4)))
+            cur["hunks"].append([c, d, []])
+        else:
+            cur["hunks"][-1][2].append(line)
+    for f in files:
+        if f["binary"] and f["index"]:
+            f["head"].append(f["index"])
+    return files
+
+
+def same_placement(repo, prev, cur):
+    """前回と今の、文脈なしの差分（parse_u0 の形）が、中身も置き場所も同じかを決める。返り値は (同じか, 理由)。
+    足した行・消した行は1バイトでも違えば別。置き場所は、各まとまりのすぐ上と下の行（head の版）で比べる。
+    上下の行が違っても、その行が base の側で変わった行（相手の merge-base の版に無い行）なら、base の変化による違いとして許す。
+    行を base に前からある別の行の隣へ動かした push は、別の中身として数える。"""
+    (pmb, praw, phead), (cmb, craw, chead) = prev, cur
+    pf, cf = parse_u0(praw), parse_u0(craw)
+    if len(pf) != len(cf):
+        return False, "変えたファイルの数が違う"
+    cache = {}
+
+    def lines(ref, path):
+        if not path:
+            return None
+        if (ref, path) not in cache:
+            r = subprocess.run(git_cmd(repo, "show", f"{ref}:{path}"), env=GIT_ENV, capture_output=True)
+            cache[(ref, path)] = r.stdout.split(b"\n") if r.returncode == 0 else None
+        return cache[(ref, path)]
+
+    def anchors(ref, path, c, d):
+        text = lines(ref, path) or []
+        if text and text[-1] == b"":
+            text = text[:-1]
+        above, below = (c - 1, c + d) if d > 0 else (c, c + 1)
+        get = lambda i: text[i - 1] if 1 <= i <= len(text) else None
+        return get(above), get(below)
+
+    for a, b in zip(pf, cf):
+        if a["head"] != b["head"] or len(a["hunks"]) != len(b["hunks"]):
+            return False, f"{b['new'] or b['old']} の変え方が違う"
+        if not a["new"]:
+            continue  # 消したファイル。消した行の中身は hunks で比べた
+        pbase = set(lines(pmb, a["old"]) or [])
+        cbase = set(lines(cmb, b["old"]) or [])
+        for (pc, pd, pbody), (cc, cd, cbody) in zip(a["hunks"], b["hunks"]):
+            if pbody != cbody:
+                return False, f"{b['new']} の足した行か消した行が違う"
+            for pa, ca in zip(anchors(phead, a["new"], pc, pd), anchors(chead, b["new"], cc, cd)):
+                if pa == ca:
+                    continue
+                if (ca is not None and ca not in pbase) or (pa is not None and pa not in cbase):
+                    continue  # 隣の行を base が変えただけ
+                return False, f"{b['new']} の {cc} 行目あたりで、行の置き場所が違う"
+    return True, ""
 
 
 def history_overrides(repo):
@@ -998,7 +1081,8 @@ def same_head(repo, prev_head, head):
     return ph if ph and ph == cur else None
 
 
-ROUND_HOW = "base を除いた差分（merge-base から head まで、文脈3行）の git patch-id --verbatim を比べた"
+ROUND_HOW = ("base を除いた差分（merge-base から head まで、文脈なし）の git patch-id --verbatim と、"
+             "変えた行のすぐ上と下の行（base が変えた行は除く）を比べた")
 
 
 def round_basis(repo, base, prev_head, head):
@@ -1029,8 +1113,8 @@ def round_basis(repo, base, prev_head, head):
         out["note"] = f"手元の clone に履歴を差し替える物（{tampered}）があるので、中身を比べない。1往復に数えた"
         return out
     try:
-        pmb, ppid, pempty = own_patch_id(repo, base, ph)
-        cmb, cpid, cempty = own_patch_id(repo, base, cur)
+        pmb, ppid, pempty, praw = own_patch_id(repo, base, ph)
+        cmb, cpid, cempty, craw = own_patch_id(repo, base, cur)
     except RuntimeError as e:
         out["note"] = f"差分を作れないので、1往復に数えた（{str(e)[:120]}）"
         return out
@@ -1040,7 +1124,11 @@ def round_basis(repo, base, prev_head, head):
     elif (ppid is None and not pempty) or (cpid is None and not cempty):
         out["note"] = "git patch-id が id を返さなかったので、中身を比べられない。1往復に数えた"
     elif ppid is not None and ppid == cpid:
-        out.update({"counted": False, "note": "base を除いた差分が前回と同じ（rebase や base の取り込みだけ）。往復に数えない"})
+        same, why = same_placement(repo, (pmb, praw, ph), (cmb, craw, cur))
+        if same:
+            out.update({"counted": False, "note": "base を除いた差分と行の置き場所が前回と同じ（rebase や base の取り込みだけ）。往復に数えない"})
+        else:
+            out["note"] = f"base を除いた差分の行は前回と同じだが、{why}。1往復に数えた"
     else:
         out["note"] = "base を除いた差分が前回と違う。1往復に数えた"
     return out

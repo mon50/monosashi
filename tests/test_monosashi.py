@@ -829,6 +829,36 @@ class RebaseRound(unittest.TestCase):
         main2 = commit_on(self.repo, self.base0, {"README.md": "# 題\n\n一覧:\n- a\n- main\n"})
         sh(self.repo, "branch", "-f", "main", main2)
         new = commit_on(self.repo, main2, {"README.md": "# 題\n\n一覧:\n- a\n- main\n- feat\n"})
+        # 1.0.0 から: 文脈を比べないので、隣に base の行が増えただけの衝突の直しは数えない（dot-documents #10・#13）
+        b = self.basis(old, new)
+        self.assertFalse(b["counted"], b)
+        # 足した行を、base に前からある別の行の隣へ動かしたら数える
+        moved = commit_on(self.repo, main2, {"README.md": "# 題\n- feat\n\n一覧:\n- a\n- main\n"})
+        self.assertTrue(self.basis(old, moved)["counted"])
+        # 足した行の中身を変えたら数える
+        changed = commit_on(self.repo, main2, {"README.md": "# 題\n\n一覧:\n- a\n- main\n- feat2\n"})
+        self.assertTrue(self.basis(old, changed)["counted"])
+
+    def test_base_changes_neighbor_line(self):
+        # main が PR の隣の行を書き換えた（衝突しない）。PR の行と置き場所は同じなので数えない
+        old = commit_on(self.repo, self.base0, {"README.md": "# 題\n\n一覧:\n- a\n- feat\n"})
+        main2 = commit_on(self.repo, self.base0, {"README.md": "# 題\n\n一覧:\n- a（直した）\n"})
+        sh(self.repo, "branch", "-f", "main", main2)
+        new = commit_on(self.repo, main2, {"README.md": "# 題\n\n一覧:\n- a（直した）\n- feat\n"})
+        b = self.basis(old, new)
+        self.assertFalse(b["counted"], b)
+        self.assertEqual(b["previous_patch_id"], b["patch_id"])
+        # 同じ base の上で、PR の行の位置だけを前からある行の隣へ動かしたら数える
+        moved = commit_on(self.repo, main2, {"README.md": "# 題\n- feat\n\n一覧:\n- a（直した）\n"})
+        self.assertTrue(self.basis(old, moved)["counted"])
+
+    def test_binary_change_is_counted(self):
+        sh(self.repo, "checkout", "-q", "--detach", self.base0)
+        (self.repo / "img.bin").write_bytes(b"\x00\x01a"); sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "1")
+        old = sh(self.repo, "rev-parse", "HEAD")
+        sh(self.repo, "checkout", "-q", "--detach", self.base0)
+        (self.repo / "img.bin").write_bytes(b"\x00\x02a"); sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "2")
+        new = sh(self.repo, "rev-parse", "HEAD")
         self.assertTrue(self.basis(old, new)["counted"])
 
     def test_moved_line_is_counted(self):
@@ -1505,3 +1535,31 @@ class Release100Fixes(unittest.TestCase):
         self.assertTrue(m.decide_round(str(self.repo), None, self.base, head, lambda p: None)["counted"])
         self.assertTrue(m.round_basis(str(self.repo), "main", self.base, head)["counted"])  # 浅い clone
         self.assertFalse(m.round_basis(str(self.repo), "main", head, head)["counted"])
+
+    def test_japanese_paths_in_per_file_and_coverage(self):
+        # repo の設定で core.quotePath を true にしても、引用形にならない（07_launch/Web版… の件）
+        sh(self.repo, "config", "core.quotePath", "true")
+        (self.repo / "07_launch").mkdir()
+        head = commit_on(self.repo, self.base, {"07_launch/Web版の手順.md": "一\n二\n"})
+        out = run_cli("triage", "--repo", str(self.repo), "--base", self.base, "--head", head)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        tri = json.loads(out.stdout)
+        self.assertEqual([r["path"] for r in tri["per_file"]], ["07_launch/Web版の手順.md"])
+        d = Path(tempfile.mkdtemp())
+        (d / "t.json").write_text(json.dumps(tri, ensure_ascii=False), encoding="utf-8")
+        cov = [{"file": "07_launch/Web版の手順.md", "checked": "全部読んだ", "result": "ok", "note": "手順が正しい"}]
+        r = result(change={"base": self.base, "head": head, "purpose": "手順を足す"}, coverage=cov,
+                   triage={"depth": tri["suggested_depth"], "reason": "文書だけ"},
+                   pass_reasons=[claim("手順の2行目が正しい", ["07_launch/Web版の手順.md:2"])],
+                   key_fact=dict(claim("2行で終わる", ["07_launch/Web版の手順.md:2"], 2), impact="文書だけ", why_ok="手順どおり"),
+                   suspicions=[{"what": "抜け", "why_ok": "無い", "proof": claim("2行ある", ["07_launch/Web版の手順.md:1"])}],
+                   design={"summary": "文書だけ", "map": {"decisions": [claim("手順は1か所", ["07_launch/Web版の手順.md:1"])]},
+                           "from_scratch": {"same": True}})
+        (d / "r.json").write_text(json.dumps(r, ensure_ascii=False), encoding="utf-8")
+        out = run_cli("validate", str(d / "r.json"), "--triage", str(d / "t.json"), "--repo", str(self.repo))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn("coverage", out.stderr)
+        # 引用形の名前で書いた coverage は、変えたファイルを書いていないとして落ちる
+        bad = dict(r, coverage=[dict(cov[0], file='"07_launch/Web\\347\\211\\210.md"')])
+        errs, _ = m.check(bad, DEFAULT, tri)
+        self.assertTrue(any("Web版の手順.md" in e for e in errs))
