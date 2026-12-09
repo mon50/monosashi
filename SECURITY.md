@@ -29,7 +29,7 @@ monosashi is a review aid, so the main risks are a review that can be made to sa
 
 - a way to make `validate` accept a human answer that a person in `human_approvers` did not write, beyond the limits listed in the README
 - a way for a PR to loosen its own review (for example, by changing settings read from the working tree instead of the base branch)
-- a way to make `triage` count a changed push as the same content, so the round limit is never reached
+- a way to make `triage` count a changed push as the same content, so the round limit is never reached (beyond limit 5 in the README)
 - command injection or file writes outside `MONOSASHI_HOME` through crafted file names, branch names, or result files
 
 The limits written in the README's "Limits" section are known and are not treated as new vulnerabilities, but ideas to close them are welcome as issues.

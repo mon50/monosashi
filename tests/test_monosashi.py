@@ -852,6 +852,46 @@ class RebaseRound(unittest.TestCase):
         moved = commit_on(self.repo, main2, {"README.md": "# 題\n- feat\n\n一覧:\n- a（直した）\n"})
         self.assertTrue(self.basis(old, moved)["counted"])
 
+    PAY = "def pay(u):\n    u = load(u)\n    return run(u)\n\n\ndef admin(u):\n    u = load(u)\n    return run(u)\n"
+    IN_PAY = "def pay(u):\n    u = load(u)\n    check(u)\n    return run(u)\n\n\ndef admin(u):\n    u = load(u)\n    return run(u)\n"
+    IN_ADMIN = "def pay(u):\n    u = load(u)\n    return run(u)\n\n\ndef admin(u):\n    u = load(u)\n    check(u)\n    return run(u)\n"
+
+    def _pay_move(self, base_ref):
+        # pay() の check(u) を admin() へ動かす。動かした先の上と下の行は、動かす前と同じ字面
+        return commit_on(self.repo, base_ref, {"pay.py": self.IN_PAY})
+
+    def test_move_to_same_looking_place_is_counted(self):
+        # レビューの再現: base が変わっていない回は、文脈3行つきで比べるので数える（0.13.0 と同じ）
+        (self.repo / "pay.py").write_text(self.PAY, encoding="utf-8")
+        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "pay")
+        base = sh(self.repo, "rev-parse", "HEAD")  # main がここまで進む
+        old = self._pay_move(base)
+        new = commit_on(self.repo, base, {"pay.py": self.IN_ADMIN})
+        b = self.basis(old, new)
+        self.assertTrue(b["counted"], b)
+        # base が離れた所で変わった回も、行番号を写して比べるので数える
+        main2 = commit_on(self.repo, base, {"far.txt": "far moved\n"})
+        sh(self.repo, "branch", "-f", "main", main2)
+        new2 = commit_on(self.repo, main2, {"pay.py": self.IN_ADMIN})
+        b = self.basis(old, new2)
+        self.assertTrue(b["counted"], b)
+        self.assertEqual(b["previous_patch_id"], b["patch_id"])  # 行は同じで、置き場所だけが違う
+        # 動かさずに同じ base の上へ載せ直しただけなら数えない
+        same = commit_on(self.repo, main2, {"pay.py": self.IN_PAY})
+        self.assertFalse(self.basis(old, same)["counted"])
+
+    def test_base_changed_neighbor_does_not_allow_move_anywhere(self):
+        # base が前回の上と下の行をどちらも変えた回でも、前からある行を越えて動かしたら数える
+        old = commit_on(self.repo, self.base0, {"body.txt": BODY.replace("line10\n", "line10\nNEW\n")})
+        moved_body = BODY.replace("line10\n", "line10 changed\n").replace("line11\n", "line11 changed\n")
+        main2 = commit_on(self.repo, self.base0, {"body.txt": moved_body})
+        sh(self.repo, "branch", "-f", "main", main2)
+        for target in ("line3\n", "line15\n", "line11 changed\n"):
+            moved = commit_on(self.repo, main2, {"body.txt": moved_body.replace(target, target + "NEW\n")})
+            self.assertTrue(self.basis(old, moved)["counted"], target)
+        stay = commit_on(self.repo, main2, {"body.txt": moved_body.replace("line10 changed\n", "line10 changed\nNEW\n")})
+        self.assertFalse(self.basis(old, stay)["counted"])
+
     def test_binary_change_is_counted(self):
         sh(self.repo, "checkout", "-q", "--detach", self.base0)
         (self.repo / "img.bin").write_bytes(b"\x00\x01a"); sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "1")

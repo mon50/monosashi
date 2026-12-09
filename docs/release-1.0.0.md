@@ -11,7 +11,7 @@ monosashi 1.0.0 is the first stable release of the code review Agent Skill. From
 
 ### Highlights
 
-- **Fewer false rounds.** Round counting compares the change without diff context. A rebase that only fixes a conflict next to the PR's lines no longer uses up a round. Changed lines, moved blocks, and binary changes still count, and the same head is decided before any GitHub or clone check.
+- **Fewer false rounds.** When the base moved, the change is compared without diff context, and each block's position is checked through the base change. A rebase that only fixes a conflict next to the PR's lines no longer uses up a round. When the base did not move, the comparison keeps 3 lines of context as before. Changed lines, moved blocks, and binary changes still count, and the same head is decided before any GitHub or clone check.
 - **Japanese file names and binary files.** Paths are no longer shown in git's quoted form, renamed paths are right, and images no longer stop `triage`, `index`, or `validate`.
 - **Documents-only repos.** Markdown drafts are no longer collected as rule sources.
 - **Commits in evidence.** Evidence may name an earlier version as `commit:<sha>`. `validate --repo` checks that it exists and is reachable from the reviewed head.
@@ -30,7 +30,7 @@ See [CHANGELOG.md](https://github.com/mon50/monosashi/blob/v1.0.0/CHANGELOG.md) 
 
 コードレビューの Agent Skill、monosashi の最初の安定版。コマンドとオプション、JSON の形、設定の項目、人の答えの書き方を公開の取り決めとし、これからは SemVer に従う。
 
-- 往復の数え方: 差分を文脈なしで比べる。PR の行の隣を base が変えただけの rebase（README の衝突の直しなど）は往復に数えない。行の中身の違い、行の移動、バイナリの違いは数える。同じ head は GitHub や clone の確かめより先に決める
+- 往復の数え方: base が動いた回は差分を文脈なしで比べ、まとまりの置き場所は base の変化に沿って写して比べる。PR の行の隣を base が変えただけの rebase（README の衝突の直しなど）は往復に数えない。base が動いていない回は、今までどおり文脈3行つきで比べる。行の中身の違い、行の移動、バイナリの違いは数える。同じ head は GitHub や clone の確かめより先に決める
 - 日本語のファイル名を git の引用形にしない。名前の変更のパスも直した。画像などのバイナリで止まらない
 - 文書だけの repo で、下書きの Markdown を決まりとして集めない
 - 根拠に `commit:<sha>` の形で前の版を示せる。`validate --repo` が、repo にあり head から辿れることを確かめる
