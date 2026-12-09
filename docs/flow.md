@@ -80,6 +80,6 @@ subagent が使えない環境では、model が `prompts/` の文を順に読�
 | 流れ | すること |
 |---|---|
 | 直しの往復 | AI が `agent` の形を受けて直し、もう一度呼ぶ。3 で前回からの差分だけを見る。3回で収束しなければ人へ渡す |
-| 人の答え | 待つ問いに人が PR の会話欄で、1行目「承認 H1 <head の sha>」のコメントで答えたら、その本文全体を URL ごと `human_answers` に写し、`validate --pr` を通し直す。`validate` が GitHub からコメントと base の `human_approvers` を取って確かめ、待つ問いすべてにそろえば判定が変わる |
+| 人の答え | 待つ問いに人が PR の会話欄で、1行目「承認 H1 <head の sha 12文字以上>」のコメントで答えたら、その本文全体を URL ごと `human_answers` に写し、`validate --pr` を通し直す。`validate` が GitHub からコメント・今の head・default_branch の `human_approvers` を取って確かめ、待つ問いすべてにそろえば判定が変わる |
 | マージの判断 | 判定スクリプトや Bot が JSON の判定を読む。`pass` は自動マージの条件の1つ。`needs_human` なら人を待つ |
 | 物差しを育てる | 人の答えを `REVIEW.md` の1行かルール案にする。指摘への反応を数え、次のレビューの 0 に戻す |

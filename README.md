@@ -47,18 +47,19 @@ mkdir -p ~/.agents/skills && ln -s ~/src/monosashi/skills/monosashi ~/.agents/sk
 monosashi が「人が決めるまで待つ」とした問い（CI の workflow の変更、往復の上限など）には、人が PR の会話欄にコメントで答える。1行目は次の形にする。
 
 ```
-承認 H1 c580975
+承認 H1 c5809754ea39
 workflow の変更はこれでよいです
 ```
 
-- 1行目: `承認`（認めない答えは `却下`）、問いの番号（`H1`）、答えた時点の PR の head の sha（7文字以上）。2行目からは自由に書いてよい
+- 1行目: `承認`（認めない答えは `却下`）、問いの番号（`H1`）、答えた時点の PR の head の sha（12文字以上）。2行目からは自由に書いてよいが、承認・却下の形の行は書かない（書くと落ちる）
 - 1つのコメントで答えるのは1つの問いだけ。問いが2つなら、コメントも2つ書く
 - 変更が入って head が変わったら、新しい head の sha でもう一度答える（中身が同じ rebase だけは前の sha のままでよい）
 
 レビューする側は、そのコメントを本文ごと `human_answers` に写し、`validate --pr owner/name#12 --repo <repo>` を通し直す。問いの番号・認めたか・head は、`validate` がコメントの1行目からだけ読む。待つ問いすべてに確かめた `承認` がそろったときだけ、判定が変わる。
 
 - 人の答えは、人が書いたコメントから、本文全体をそのまま写す。レビューする側が答えを作らない。一部だけを写すと落ちる
-- 認める人は、PR の base ブランチの `.monosashi/config.json` の `human_approvers`（GitHub のアカウント）だけで決まる。`validate` が GitHub から base の版を読む。`--ruler`、利用者の設定（`~/.config/monosashi/config.json`）、呼び出しの指定、手元の clone では足せない
+- 認める人は、repo の default_branch の `.monosashi/config.json` の `human_approvers`（GitHub のアカウント）だけで決まる。`validate` が GitHub から default_branch の版を読む。`--ruler`、利用者の設定（`~/.config/monosashi/config.json`）、呼び出しの指定、手元の clone では足せない。PR の base が default_branch でなければ、承認しない
+- 今の head は、`validate` が GitHub の PR から取る。結果の JSON や `--triage` のファイルに書かれた head や `round_basis` は使わない。前の head への承認を使えるのは、`validate` が `--repo` で計算し直して、中身が同じ rebase と分かったときだけ
 - Orca の会話での答えは、`validate` から取りに行けないので、判定を変えない
 - 書き方は `skills/monosashi/references/result.md` の「人の答えの写し方」にある
 
@@ -68,7 +69,7 @@ workflow の変更はこれでよいです
 
 1. **その人のトークンを持つ道具の投稿は、その人の手の投稿と区別できない。** `gh` に限らず、その人の PAT（個人用のトークン）や OAuth のトークンで動く道具（Bot、スクリプト、エディタの拡張など）が書いたコメントは、REST API の記録で `user.type` が `User`、`performed_via_github_app` が `null` になり、Web やスマホのアプリから書いたコメントと同じ形になる。GraphQL の IssueComment にも、どこから書いたかを示す欄は無い（メールからの投稿を示す `createdViaEmail` だけ）。2026-12-09 に mon50 の repo のコメントで確かめた。`performed_via_github_app` が埋まっていたのは、GitHub App（Codex）のコメントだけだった
 2. **review と行コメントは出どころにしない。** review（Approve や Request changes の本文）の REST API の記録には `performed_via_github_app` の欄が無く、GitHub App が書いた review を見分けられないため。出どころは PR の会話欄のコメントだけにする
-3. **認める人の一覧は、base の `.monosashi/config.json` だけから読む。** PR の中で一覧を書き換えても、base にマージされるまで効かない。`--ruler` や利用者の設定から足せると、レビューする側の Bot が自分を足せるため
+3. **認める人の一覧は、default_branch の `.monosashi/config.json` だけから読む。** PR の中で一覧を書き換えても、default_branch にマージされるまで効かない。PR の base が default_branch でないときは承認しない。一覧を書き換えたブランチへ PR の base を向け直せるため。`--ruler` や利用者の設定から足せると、レビューする側の Bot が自分を足せるため
 
 区別できるようにするには、Bot に人と別の書き手を持たせる。たとえば Bot を GitHub App か別のアカウントで動かすと、Bot のコメントは `type: Bot`、App の名前つき、または別のアカウント名になり、`validate` が落とす。そうするまでは、`human_approvers` の人のトークンを Bot に使わせる限り、「人が書いた」ことは保証できない。
 

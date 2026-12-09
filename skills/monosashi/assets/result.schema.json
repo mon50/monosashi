@@ -433,7 +433,8 @@
           },
           "head": {
             "type": "string",
-            "description": "コメントの1行目の sha。レビューした head と同じこと"
+            "description": "コメントの1行目の sha（12文字以上）。validate が GitHub から取った PR の今の head と照らす",
+            "pattern": "^[0-9a-f]{12,40}$"
           },
           "question": {
             "type": "string",

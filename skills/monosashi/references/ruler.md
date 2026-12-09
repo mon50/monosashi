@@ -20,7 +20,7 @@ repo の設定と利用者の設定が食い違うときは repo を取る。チ
 | `nit_max` | `5` | 1回に出す小さな改善の上限 |
 | `skip_paths` | `[]` | 見ないパス（glob）。生成物、外から持ってきたコード、手元で使う作業用のスクリプトなど |
 | `human_paths` | `[]` | 触れたら、問題が見つからなくても人へ渡すパス（glob）。お金、認証、CI の workflow など |
-| `human_approvers` | `[]` | 待つ問いへの答え（`human_answers`）として認める GitHub のアカウント。repo の `.monosashi/config.json` だけに書く（`validate` は GitHub の base の版から読む）。利用者の設定と呼び出しの指定は使わない。空なら、どの答えも判定を変えない |
+| `human_approvers` | `[]` | 待つ問いへの答え（`human_answers`）として認める GitHub のアカウント。repo の `.monosashi/config.json` だけに書く（`validate` は GitHub の default_branch の版から読む。PR の base が default_branch でなければ承認しない）。利用者の設定と呼び出しの指定は使わない。空なら、どの答えも判定を変えない |
 | `comment_mechanical` | `false` | 機械で止められる問題を、ルール案に加えてコメントでも出すか |
 | `forms` | `["human"]` | 返す形。`human`・`agent`・`github` から複数 |
 | `depth` | 下の表 | コースの下限・上限と、大きさの目安 |
