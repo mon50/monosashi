@@ -25,6 +25,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+VERSION = "1.0.0"  # SKILL.md の metadata.version と CHANGELOG.md の最新の版とそろえる（試験が確かめる）
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE.parent / "assets"
 DEPTHS = ["skip", "light", "standard", "deep"]
@@ -1360,6 +1361,8 @@ DECISION_LIKE = re.compile(r"^\s*(承認|却下)\s+H\d+", re.M)
 PR_REF = re.compile(r"^([\w.-]+)/([\w.-]+)#(\d+)$")
 ANSWER_AT_SLACK = 120  # 写した日時と、GitHub が記録した日時の差として許す秒数
 APPROVERS_FILE = ".monosashi/config.json"
+# 会話の道具（チャット、Bot の会話欄など）での答え。validate から取りに行けないので、判定は変えない。orca は 0.13.0 までの名前
+CHAT_KINDS = ("chat", "orca")
 BOT_SIGNS = ("Generated with [Claude Code]", "<!-- monosashi", "Co-Authored-By: Claude")
 
 
@@ -1413,13 +1416,13 @@ def check_human_answers(result):
             errs.append(f"{name}: at は時差つきの日時（ISO 8601。例 2026-12-09T10:00:00+09:00）で書いてください")
         src = x.get("source")
         if not isinstance(src, dict) or not src:
-            errs.append(f"{name}: source（答えの出どころ）がありません。人が書いた場所を、Orca の item と event か、PR のコメントの URL で書いてください")
+            errs.append(f"{name}: source（答えの出どころ）がありません。人が書いた場所を、PR のコメントの URL か、会話の道具の item と event で書いてください")
             continue
         kind = src.get("kind")
-        if kind == "orca":
+        if kind in CHAT_KINDS:
             for k in ("item", "event"):
                 if not str(src.get(k) or "").strip():
-                    errs.append(f"{name}: source.kind が orca なら、source.{k}（番号）を書いてください")
+                    errs.append(f"{name}: source.kind が {kind} なら、source.{k}（番号）を書いてください")
         elif kind == "github":
             url = str(src.get("url") or "")
             if not GH_COMMENT_URL.match(url):
@@ -1429,7 +1432,7 @@ def check_human_answers(result):
                 errs.append(f"{name}: 同じコメント（{url}）を2つの答えに使っています。1つのコメントは1つの問いへの答えです")
             urls.add(url)
         else:
-            errs.append(f"{name}: source.kind は orca か github のどちらか")
+            errs.append(f"{name}: source.kind は github か chat のどちらか")
     return errs
 
 
@@ -1488,7 +1491,7 @@ def verify_answer(x, result, target, ctx, fetch=gh_fetch, used=None):
     今の head・認める人は、GitHub から取った ctx だけを使う。sha は今の head と40文字すべて同じときだけ認める。
     前の head への承認は、中身が同じ rebase でも引き継がない。中身が同じかを手元の clone で計算すると、
     Bot が clone（refs/remotes や git replace）を書き換えて、中身を変えた push に前の承認を通せるため。
-    確かめられない物（Orca の event、PR が分からない、gh が使えないなど）は ok: false で、問いは待つまま残る。"""
+    確かめられない物（会話の道具での答え、PR が分からない、gh が使えないなど）は ok: false で、問いは待つまま残る。"""
     checked = []
 
     def no(why):
@@ -1496,7 +1499,7 @@ def verify_answer(x, result, target, ctx, fetch=gh_fetch, used=None):
 
     src = x.get("source") or {}
     if src.get("kind") != "github":
-        return no("Orca の event は validate から取りに行けないので、確かめられない。PR のコメントで答えてもらう")
+        return no("会話の道具での答えは validate から取りに行けないので、確かめられない。PR のコメントで答えてもらう")
     pm = PR_REF.match(target or "")
     if not pm:
         return no("どの PR のレビューか分からない（validate --pr owner/name#12 か change.pr）")
@@ -2242,7 +2245,8 @@ def answer_source(x):
     src = x.get("source") or {}
     if src.get("kind") == "github":
         return f"[PR のコメント]({src.get('url')})"
-    return f"Orca の item {src.get('item')}・event {src.get('event')}"
+    tool = src.get("tool") or "会話"
+    return f"{tool} の item {src.get('item')}・event {src.get('event')}"
 
 
 def answers_block(result):
@@ -2752,6 +2756,7 @@ def cmd_pr_rules(a):
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="monosashi.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action="version", version=f"monosashi {VERSION}")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("ruler", help="物差しを重ねる")
     r.add_argument("--repo"); r.add_argument("--base", default="main")

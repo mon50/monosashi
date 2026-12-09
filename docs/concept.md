@@ -354,7 +354,7 @@ Branded 型の例:
 
 - frontmatter は Agent Skills 標準の項目に絞り、Claude Code、Codex、Cursor、Gemini CLI で読める形にする
 - ファイルの構成は `docs/structure.md` に書く（配る Skill は1つ、スクリプトは Python の標準ライブラリだけ、設定は JSON）
-- subagent が使えるとき（Claude Code、Orca の Bot）は、「壊れないか」と「育てられるか」を別の subagent で並列に見て、確かめの段を1回置く。何体で見るかは見立て（5.5）で決める
+- subagent が使えるとき（Claude Code など）は、「壊れないか」と「育てられるか」を別の subagent で並列に見て、確かめの段を1回置く。何体で見るかは見立て（5.5）で決める
 - model は利用者の環境で決まり、Skill からは選ばない
 - subagent が使えないときは、1体が2つの問いを順に見て、最後に自分の指摘を1件ずつ確かめ直す
 - 結果は1つの JSON にまとめ、`human`・`agent`・`github` の形に描き分ける（5.6）

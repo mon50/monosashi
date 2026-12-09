@@ -4,7 +4,7 @@
 
 ```text
 monosashi/                      # repo の根 = plugin の根
-├── .claude-plugin/             # marketplace.json と plugin.json。配るための入れ物
+├── .claude-plugin/             # marketplace.json と plugin.json。配るための入れ物（まだ無い）
 ├── skills/monosashi/           # 配る物はここだけ
 │   ├── SKILL.md                # 守る線、出さない物、見る軸、手順の骨組み（約4,500字まで）
 │   ├── LICENSE                 # フォルダだけで配られることがあるため
@@ -26,11 +26,11 @@ monosashi/                      # repo の根 = plugin の根
 | plugin | 配るための入れ物として包むだけ。`agents/` と `hooks/` は後から足す | Claude Code だけで動く物を最初から入れると、ほかの agent で動かない部分が増える |
 | references の分け方 | 分かれ道で読む物と、段ごとの細部（結果の欄の決まりと見本、学び）を分ける。守る線と出さない物は SKILL.md の先頭に置く | 会話を縮めたあとに戻るのは SKILL.md の先頭 5,000 tokens だけなので、先頭に守る物を置き、細部は段で読む（2026-12-01 に変えた） |
 | subagent への指示 | `prompts/*.md` に、frontmatter の無い素の文で置く | agent 定義の形式は agent ごとに違う。subagent が使えない環境では、1体が同じ文を順に読めば動く |
-| スクリプト | Python 3.9 以上の標準ライブラリだけ | 追加の install が要らない。手元の Mac は 3.9.6 |
+| スクリプト | Python 3.9 以上の標準ライブラリだけ | 追加の install が要らない。macOS に入っている python3 も 3.9 |
 | 設定の形式 | 機械が読む値は JSON。人が書く決まりは `REVIEW.md` | Python も Node も標準で読め、JSON Schema で確かめられる |
 | 設定の置き場所 | 利用者: `~/.config/monosashi/config.json`。repo: `.monosashi/config.json` と `REVIEW.md`（base ブランチから読む） | 多くの CLI と同じ置き場所。repo の設定を base から読むのは、PR が自分のレビューを甘くできないようにするため |
 | 配らない物 | `evals/`・`tests/`・`docs/` は Skill のフォルダの外 | `npx skills add` などは Skill のフォルダを丸ごと入れる |
-| 大きさの目安 | SKILL.md は行数でなくバイト数で見る | 日本語は1行が長い。yomiyasu の SKILL.md は177行で16,412字ある |
+| 大きさの目安 | SKILL.md は行数でなくバイト数で見る | 日本語は1行が長い。177行で16,000字を超える SKILL.md もある |
 
 ## まだ決めていないこと
 

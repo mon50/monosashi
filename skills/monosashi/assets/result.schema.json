@@ -411,13 +411,18 @@
             "required": [
               "kind"
             ],
-            "description": "答えの出どころ。PR の会話欄のコメントの URL（review と行コメントは使わない）。Orca の item と event も書けるが、判定は変えない",
+            "description": "答えの出どころ。PR の会話欄のコメントの URL（review と行コメントは使わない）。会話の道具での答え（kind: chat。tool・item・event）も書けるが、判定は変えない。orca は 0.13.0 までの chat の名前",
             "properties": {
               "kind": {
                 "enum": [
-                  "orca",
-                  "github"
+                  "github",
+                  "chat",
+                  "orca"
                 ]
+              },
+              "tool": {
+                "type": "string",
+                "description": "kind が chat のとき、答えを書いた会話の道具の名前"
               },
               "item": {
                 "type": "string"

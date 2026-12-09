@@ -147,7 +147,7 @@
 - `question`: 答えた問いの原文（`human_decisions[].question`）
 - `by` と `at`: コメントを書いた人の GitHub のアカウントと、コメントの日時（時差つきの ISO 8601）
 - `text`: コメントの本文全体
-- `source`: `{"kind": "github", "url": "<この PR の会話欄のコメントの URL（#issuecomment-…）>"}`。review と行コメントは出どころにしない。1つのコメントは1つの答えにだけ使う。Orca の `{"kind": "orca", "item", "event"}` も書けるが、`validate` から取りに行けないので、その問いは待つまま残る
+- `source`: `{"kind": "github", "url": "<この PR の会話欄のコメントの URL（#issuecomment-…）>"}`。review と行コメントは出どころにしない。1つのコメントは1つの答えにだけ使う。会話の道具での答え `{"kind": "chat", "tool", "item", "event"}`（0.13.0 までの `orca` も同じ扱い）も書けるが、`validate` から取りに行けないので、その問いは待つまま残る
 - `verification` は `validate` が書き直す。自分では書かない
 
 `validate` が確かめること（どれか1つでも外れたら、その問いは待つまま。形が崩れていれば落とす）:
@@ -165,7 +165,7 @@
 ```json
 {"human_answers": [{
   "decision": "H1", "question": "workflow の変更を入れてよいですか", "head": "c5809754ea39f1d2b7e6a0c4d8b3f5e9a1c2d7e6",
-  "approved": true, "by": "mon50", "at": "2026-12-09T10:12:00+09:00",
+  "approved": true, "by": "alice", "at": "2026-12-09T10:12:00+09:00",
   "text": "承認 H1 c5809754ea39f1d2b7e6a0c4d8b3f5e9a1c2d7e6\nworkflow の変更はこれでよいです",
   "source": { "kind": "github", "url": "https://github.com/owner/name/pull/12#issuecomment-123456" }
 }]}

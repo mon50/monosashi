@@ -794,7 +794,7 @@ BODY = "".join(f"line{i}\n" for i in range(1, 21))
 
 
 class RebaseRound(unittest.TestCase):
-    """中身が同じ rebase を、往復の1回に数えない（dot-documents #10・#13 で上限を超えて止まった）。
+    """中身が同じ rebase を、往復の1回に数えない（文書の repo の PR で、上限を超えて止まった）。
     中身が少しでも違えば（行の位置、空白、字下げ、末尾の改行）数える。確かめられなければ数える。"""
 
     def setUp(self):
@@ -829,7 +829,7 @@ class RebaseRound(unittest.TestCase):
         main2 = commit_on(self.repo, self.base0, {"README.md": "# 題\n\n一覧:\n- a\n- main\n"})
         sh(self.repo, "branch", "-f", "main", main2)
         new = commit_on(self.repo, main2, {"README.md": "# 題\n\n一覧:\n- a\n- main\n- feat\n"})
-        # 1.0.0 から: 文脈を比べないので、隣に base の行が増えただけの衝突の直しは数えない（dot-documents #10・#13）
+        # 1.0.0 から: 文脈を比べないので、隣に base の行が増えただけの衝突の直しは数えない（文書の repo で上限を超えて止まった）
         b = self.basis(old, new)
         self.assertFalse(b["counted"], b)
         # 足した行を、base に前からある別の行の隣へ動かしたら数える
@@ -916,8 +916,8 @@ class RebaseRound(unittest.TestCase):
         self.assertTrue(self.basis(old, new, base="origin/main")["counted"])
 
     def test_github_base_sha_is_used(self):
-        self.assertEqual(m.pr_base_sha("mon50/x#10", lambda p: {"base": {"sha": "a" * 40}} if p == "repos/mon50/x/pulls/10" else None), "a" * 40)
-        self.assertIsNone(m.pr_base_sha("mon50/x#10", lambda p: None))
+        self.assertEqual(m.pr_base_sha("acme/x#10", lambda p: {"base": {"sha": "a" * 40}} if p == "repos/acme/x/pulls/10" else None), "a" * 40)
+        self.assertIsNone(m.pr_base_sha("acme/x#10", lambda p: None))
         self.assertIsNone(m.pr_base_sha(None, lambda p: {"base": {"sha": "a" * 40}}))
 
     def test_git_replace_is_counted(self):
@@ -989,16 +989,16 @@ class RebaseRound(unittest.TestCase):
         old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
         main2 = commit_on(self.repo, self.base0, {"far.txt": "far moved\n"})
         new = commit_on(self.repo, main2, {"app.py": "def f():\n    return 2\n"})
-        gh = lambda sha: (lambda p: {"base": {"sha": sha}} if p == "repos/mon50/x/pulls/10" else None)
-        b = m.decide_round(str(self.repo), "mon50/x#10", old, new, gh(main2))
+        gh = lambda sha: (lambda p: {"base": {"sha": sha}} if p == "repos/acme/x/pulls/10" else None)
+        b = m.decide_round(str(self.repo), "acme/x#10", old, new, gh(main2))
         self.assertFalse(b["counted"], b)
         self.assertEqual(b["base_from"], "GitHub の PR の base.sha")
         # 中身を足した push。手元の main を今の head に向けても、GitHub の base.sha で比べるので数える
         added = commit_on(self.repo, main2, {"app.py": "def f():\n    return 2\n", "far.txt": "far moved\nadded\n"})
         sh(self.repo, "branch", "-f", "main", added)
-        self.assertTrue(m.decide_round(str(self.repo), "mon50/x#10", old, added, gh(main2))["counted"])
+        self.assertTrue(m.decide_round(str(self.repo), "acme/x#10", old, added, gh(main2))["counted"])
         # base.sha が取れないとき（--pr が無い、gh が失敗）は、手元の main を見ずに数える
-        for pr, fetch in [(None, gh(main2)), ("mon50/x#10", lambda p: None)]:
+        for pr, fetch in [(None, gh(main2)), ("acme/x#10", lambda p: None)]:
             b = m.decide_round(str(self.repo), pr, old, new, fetch)
             self.assertTrue(b["counted"]); self.assertIn("base.sha を取れない", b["note"])
 
@@ -1020,9 +1020,9 @@ class RebaseRound(unittest.TestCase):
 
 Q = "workflow の変更を入れてよいか"
 Q2 = "往復を続けてよいか"
-PR = "mon50/x#10"
-URL = "https://github.com/mon50/x/pull/10#issuecomment-555"
-URL2 = "https://github.com/mon50/x/pull/10#issuecomment-556"
+PR = "acme/x#10"
+URL = "https://github.com/acme/x/pull/10#issuecomment-555"
+URL2 = "https://github.com/acme/x/pull/10#issuecomment-556"
 
 
 def wait_q(i="H1", kind="human_required_path", q=Q):
@@ -1043,36 +1043,36 @@ class HumanAnswers(unittest.TestCase):
         self.base0 = sh(self.repo, "rev-parse", "HEAD")
         self.head = commit_on(self.repo, self.base0, {"src/a.ts": "x\n" * 9 + "y\n"}, "feat")
         self.pr_head, self.pr_base, self.default_branch = self.head, "main", "main"
-        self.approvers_cfg = {"human_approvers": ["mon50"]}
+        self.approvers_cfg = {"human_approvers": ["alice"]}
         self.comments = {"555": self.comment(f"承認 H1 {self.head}\nworkflow の変更はこれでよいです"),
                          "556": self.comment(f"承認 H2 {self.head}\n続けてよいです")}
         self.calls = []
 
-    def comment(self, body, login="mon50", typ="User", app=None, at="2026-12-09T01:12:30Z"):
+    def comment(self, body, login="alice", typ="User", app=None, at="2026-12-09T01:12:30Z"):
         return {"user": {"login": login, "type": typ}, "performed_via_github_app": app, "body": body,
-                "created_at": at, "issue_url": "https://api.github.com/repos/mon50/x/issues/10"}
+                "created_at": at, "issue_url": "https://api.github.com/repos/acme/x/issues/10"}
 
     def fetch(self, path):
         self.calls.append(path)
-        if path == "repos/mon50/x/pulls/10":
+        if path == "repos/acme/x/pulls/10":
             return {"base": {"ref": self.pr_base}, "head": {"sha": self.pr_head}}
-        if path == "repos/mon50/x":
+        if path == "repos/acme/x":
             return {"default_branch": self.default_branch}
-        if path == f"repos/mon50/x/contents/.monosashi/config.json?ref={self.default_branch}":
+        if path == f"repos/acme/x/contents/.monosashi/config.json?ref={self.default_branch}":
             if self.approvers_cfg is None:
                 return None
             raw = json.dumps(self.approvers_cfg).encode("utf-8")
             return {"content": __import__("base64").b64encode(raw).decode("ascii")}
         cid = path.rsplit("/", 1)[-1]
-        if path.startswith("repos/mon50/x/issues/comments/") and cid in self.comments:
+        if path.startswith("repos/acme/x/issues/comments/") and cid in self.comments:
             return self.comments[cid]
         return None
 
     def answer(self, i="H1", cid="555", **kw):
         c = self.comments[cid]
-        a = {"decision": i, "approved": True, "by": "mon50", "at": "2026-12-09T10:12:00+09:00", "text": c["body"],
+        a = {"decision": i, "approved": True, "by": "alice", "at": "2026-12-09T10:12:00+09:00", "text": c["body"],
              "head": self.head, "question": Q if i == "H1" else Q2,
-             "source": {"kind": "github", "url": f"https://github.com/mon50/x/pull/10#issuecomment-{cid}"}}
+             "source": {"kind": "github", "url": f"https://github.com/acme/x/pull/10#issuecomment-{cid}"}}
         a.update(kw)
         return a
 
@@ -1139,7 +1139,7 @@ class HumanAnswers(unittest.TestCase):
         errs, v = self.run_v(self.res([self.answer("H1"), self.answer("H2", question=Q2)], qs))
         self.assertTrue(any("同じコメント" in e for e in errs), errs)
         # URL の書き方を変えて同じコメントを指しても、2つ目は使えない
-        a2 = self.answer("H2", question=Q2, source={"kind": "github", "url": "https://github.com/mon50/x/issues/10#issuecomment-555"})
+        a2 = self.answer("H2", question=Q2, source={"kind": "github", "url": "https://github.com/acme/x/issues/10#issuecomment-555"})
         r = self.res([self.answer("H1"), a2], qs)
         self.assertEqual(self.run_v(r)[1], "needs_human")
 
@@ -1259,8 +1259,8 @@ class HumanAnswers(unittest.TestCase):
         self.assertIn("前の回", self.why(r))
 
     def test_review_and_line_comment_sources_fail(self):
-        for url in ["https://github.com/mon50/x/pull/10#pullrequestreview-777",
-                    "https://github.com/mon50/x/pull/10#discussion_r888"]:
+        for url in ["https://github.com/acme/x/pull/10#pullrequestreview-777",
+                    "https://github.com/acme/x/pull/10#discussion_r888"]:
             errs, v = self.run_v(self.res([self.answer(source={"kind": "github", "url": url})]))
             self.assertTrue(any("review" in e for e in errs), (url, errs))
             self.assertEqual(v, "needs_human")
@@ -1268,9 +1268,10 @@ class HumanAnswers(unittest.TestCase):
 
     def test_unverifiable_cases_keep_waiting(self):
         cases = {
-            "human_approvers にいない": dict(by="Sota"),
-            "このレビューの PR": dict(source={"kind": "github", "url": "https://github.com/mon50/other/pull/3#issuecomment-555"}),
-            "Orca": dict(source={"kind": "orca", "item": "item_12", "event": "34"}),
+            "human_approvers にいない": dict(by="mallory"),
+            "このレビューの PR": dict(source={"kind": "github", "url": "https://github.com/acme/other/pull/3#issuecomment-555"}),
+            "会話の道具": dict(source={"kind": "chat", "tool": "chat-bot", "item": "item_12", "event": "34"}),
+            "会話の道具での答えは": dict(source={"kind": "orca", "item": "item_12", "event": "34"}),
             "GitHub の記録": dict(at="2001-01-01T00:00:00+00:00"),
             "1行目の sha と違う": dict(head="1234567"),
         }
@@ -1287,19 +1288,19 @@ class HumanAnswers(unittest.TestCase):
         # ruler（--ruler）や利用者の設定に書いても効かない。base の .monosashi/config.json だけ
         self.approvers_cfg = None
         r = self.res([self.answer()])
-        self.assertEqual(self.run_v(r, ruler=dict(DEFAULT, human_approvers=["mon50"]))[1], "needs_human")
+        self.assertEqual(self.run_v(r, ruler=dict(DEFAULT, human_approvers=["alice"]))[1], "needs_human")
         self.assertIn(".monosashi/config.json", self.why(r))
         self.approvers_cfg = {"human_approvers": ["someone"]}
         r = self.res([self.answer()])
         self.assertEqual(self.run_v(r)[1], "needs_human")
-        mr = m.merge_ruler(DEFAULT, {"human_approvers": ["claude-bot"]}, {"human_approvers": ["mon50"]}, {"human_approvers": ["mon50", "claude-bot"]})
-        self.assertEqual(mr["human_approvers"], ["mon50"])
+        mr = m.merge_ruler(DEFAULT, {"human_approvers": ["claude-bot"]}, {"human_approvers": ["alice"]}, {"human_approvers": ["alice", "claude-bot"]})
+        self.assertEqual(mr["human_approvers"], ["alice"])
         self.assertEqual([x["key"] for x in mr["ignored"]], ["human_approvers", "human_approvers"])
 
     def test_bot_authors_keep_waiting(self):
         for login, typ, app in [("Claude Code", "User", None), ("github-actions[bot]", "Bot", None),
                                 ("Copilot", "Bot", None), ("claude-bot", "User", None), ("monosashi-bot", "User", None),
-                                ("mon50", "Bot", None), ("mon50", "User", {"slug": "some-app"})]:
+                                ("alice", "Bot", None), ("alice", "User", {"slug": "some-app"})]:
             self.comments["555"] = self.comment(f"承認 H1 {self.head}", login, typ, app)
             r = self.res([self.answer()])
             self.assertEqual(self.run_v(r)[1], "needs_human", login)
@@ -1315,7 +1316,7 @@ class HumanAnswers(unittest.TestCase):
     def test_bad_answers_fail(self):
         cases = {
             "source": self.answer(source={}),
-            "source.event": self.answer(source={"kind": "orca", "item": "item_12", "event": ""}),
+            "source.event": self.answer(source={"kind": "chat", "item": "item_12", "event": ""}),
             "対応しません": self.answer("H9", question=Q),
             "text": self.answer(text=""),
             "head": self.answer(head=""),
@@ -1359,7 +1360,7 @@ class HumanAnswers(unittest.TestCase):
 
     def test_validate_cli_rejects_answer_without_source(self):
         d = Path(tempfile.mkdtemp())
-        p = d / "r.json"; p.write_text(json.dumps(self.res([self.answer(source={"kind": "orca"})]), ensure_ascii=False))
+        p = d / "r.json"; p.write_text(json.dumps(self.res([self.answer(source={"kind": "chat"})]), ensure_ascii=False))
         out = subprocess.run([sys.executable, SCRIPT, "validate", str(p)], capture_output=True, text=True)
         self.assertEqual(out.returncode, 1)
         self.assertIn("source.item", out.stderr)
@@ -1563,3 +1564,15 @@ class Release100Fixes(unittest.TestCase):
         bad = dict(r, coverage=[dict(cov[0], file='"07_launch/Web\\347\\211\\210.md"')])
         errs, _ = m.check(bad, DEFAULT, tri)
         self.assertTrue(any("Web版の手順.md" in e for e in errs))
+
+
+class Versions(unittest.TestCase):
+    def test_versions_agree(self):
+        import re
+        skill = (ROOT / "skills/monosashi/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn(f'version: "{m.VERSION}"', skill)
+        changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        first = re.search(r"^## \[(\d+\.\d+\.\d+)\]", changelog, re.M)
+        self.assertEqual(first.group(1), m.VERSION)
+        out = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), f"monosashi {m.VERSION}")
