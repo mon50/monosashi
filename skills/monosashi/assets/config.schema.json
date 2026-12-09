@@ -30,6 +30,13 @@
         "type": "string"
       }
     },
+    "human_approvers": {
+      "type": "array",
+      "description": "人の答え（human_answers）として認める GitHub のアカウント。呼び出しで足せない",
+      "items": {
+        "type": "string"
+      }
+    },
     "comment_mechanical": {
       "type": "boolean"
     },

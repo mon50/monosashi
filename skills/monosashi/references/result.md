@@ -140,18 +140,32 @@
 
 ## 人の答えの写し方
 
-答えを待つ問い（`blocking: true`）に人が答えたら、`human_answers` に1問1件で写す。`validate` は、待つ問いすべてに認めた答え（`approved: true`）がそろったときだけ、判定を「人が決めるまで待つ」から外す。
+答えを待つ問い（`blocking: true`）に人が答えたら、`human_answers` に1問1件で写す。`validate --pr owner/name#12 --repo <repo>` が出どころを GitHub から取りに行って確かめ、待つ問いすべてに、確かめた認めた答え（`approved: true`）がそろったときだけ、判定を「人が決めるまで待つ」から外す。
 
 - **人が書いた場所から、そのまま写す。** 答えを作らない。要約しない。会話の流れから「認めたはず」と読み取らない。審査する側が答えを作れると、人が決める線が消えるため
-- `decision`: どの問いへの答えか（`human_decisions[].id`）。待つ問いと対応しない番号は落ちる
-- `by` と `at`: 答えた人の名前と、答えた日時（ISO 8601）。AI や Bot の名前は書けない
+- `decision` と `question`: どの問いへの答えか（`human_decisions[].id`）と、その問いの原文。前の回の同じ番号の問いへの答えは、原文が違えば使えない
+- `head`: 答えたときのレビューの head（`change.head_sha`）。変更が入って head が変わったら、もう一度答えてもらう（中身が同じ rebase だけは同じ回として扱う）
+- `by` と `at`: 答えた人の GitHub のアカウントと、答えた日時（時差つきの ISO 8601）
 - `text`: 答えの原文
-- `source`: 答えの出どころ。Orca なら `{"kind": "orca", "item": "<item の番号>", "event": "<event の番号>"}`、GitHub なら `{"kind": "github", "url": "<PR のコメントの URL>"}`。空なら落ちる。後から誰でも原文を開いて確かめられるようにするため
+- `source`: 答えの出どころ。`{"kind": "github", "url": "<この PR のコメントの URL>"}`。Orca の `{"kind": "orca", "item", "event"}` も書けるが、`validate` から取りに行けないので、その問いは待つまま残る
+- `verification` は `validate` が書き直す。自分では書かない
 - 認めなかった答え（`approved: false`）も写してよい。その問いは待つまま残る
+
+`validate` が確かめること（どれか1つでも外れたら、その問いは待つまま。形が崩れていれば落とす）:
+
+1. `by` が物差しの `human_approvers` にいる（空なら、どの答えも判定を変えない）
+2. `question` が今回の問いの原文と同じで、`head` がレビューした head と同じ
+3. URL が、このレビューの PR のコメントで、GitHub から取れる
+4. コメントを書いた人が `by` と同じで、`type` が `User`、GitHub App を通していない
+5. 本文に `text` があり、AI が書いた印（`Generated with [Claude Code]` など）が無い
+6. `at` が GitHub の記録と2分以内で合い、`head` の commit より後に書かれた
+
+確かめられないこと: 同じアカウントで `gh` を使う Bot が書いたコメントと、その人が手で書いたコメントは、GitHub の記録では区別できない（README の「人が決めたことの書き方」）。
 
 ```json
 {"human_answers": [{
-  "decision": "H1", "approved": true, "by": "Sota", "at": "2026-12-09T10:12:00+09:00",
+  "decision": "H1", "question": "workflow の変更を入れてよいですか", "head": "c5809754ea3920a291623df2af3754013b9d7998",
+  "approved": true, "by": "mon50", "at": "2026-12-09T10:12:00+09:00",
   "text": "workflow の変更はこれでよいです",
   "source": { "kind": "github", "url": "https://github.com/owner/name/pull/12#issuecomment-123456" }
 }]}

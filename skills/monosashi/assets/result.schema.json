@@ -371,7 +371,7 @@
     },
     "human_answers": {
       "type": "array",
-      "description": "答えを待つ問いへの、人の答え。人が書いた場所からそのまま写す。審査する側が作ってはいけない。認めた答えが待つ問いすべてにそろったときだけ、判定は needs_human から外れる",
+      "description": "答えを待つ問いへの、人の答え。人が書いた場所からそのまま写す。審査する側が作ってはいけない。validate が出どころを確かめた、認めた答えが待つ問いすべてにそろったときだけ、判定は needs_human から外れる",
       "items": {
         "type": "object",
         "required": [
@@ -380,6 +380,8 @@
           "by",
           "at",
           "text",
+          "head",
+          "question",
           "source"
         ],
         "properties": {
@@ -394,11 +396,11 @@
           },
           "by": {
             "type": "string",
-            "description": "決めた人の名前。AI や Bot の名前は書けない"
+            "description": "決めた人の GitHub のアカウント。物差しの human_approvers にいる人だけ"
           },
           "at": {
             "type": "string",
-            "description": "答えた日時（ISO 8601）"
+            "description": "答えた日時（ISO 8601、時差つき）。GitHub の記録と2分以内で合うこと"
           },
           "text": {
             "type": "string",
@@ -426,6 +428,35 @@
               "url": {
                 "type": "string",
                 "pattern": "^https://github\\.com/"
+              }
+            }
+          },
+          "head": {
+            "type": "string",
+            "description": "答えたときのレビューの head（change.head_sha）。違う head への答えは使い回せない"
+          },
+          "question": {
+            "type": "string",
+            "description": "答えた問いの原文（human_decisions[].question をそのまま）"
+          },
+          "verification": {
+            "type": "object",
+            "description": "validate が出どころを取りに行って確かめた結果。validate が書き直すので、自分では書かない",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "why": {
+                "type": "string"
+              },
+              "checked": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "limit": {
+                "type": "string"
               }
             }
           }

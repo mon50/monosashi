@@ -44,11 +44,22 @@ mkdir -p ~/.agents/skills && ln -s ~/src/monosashi/skills/monosashi ~/.agents/sk
 
 ## 人が決めたことの書き方
 
-monosashi が「人が決めるまで待つ」とした問い（CI の workflow の変更、往復の上限など）に人が答えたら、結果の JSON の `human_answers` に写してから `validate` を通し直す。待つ問いすべてに、人が認めた答えがそろったときだけ、判定が変わる。
+monosashi が「人が決めるまで待つ」とした問い（CI の workflow の変更、往復の上限など）に人が答えたら、結果の JSON の `human_answers` に写してから、`validate --pr owner/name#12 --repo <repo>` を通し直す。`validate` が答えの出どころを GitHub から取りに行って確かめ、待つ問いすべてに確かめた答えがそろったときだけ、判定が変わる。
 
-- 人の答えは、人が書いた場所（Orca の item と event、または PR のコメント）から、原文のまま写す。レビューする側が答えを作らない
-- 出どころ（`source`）の無い答え、待つ問いと対応しない答え、AI や Bot の名前の答えは、`validate` が落とす
+- 人の答えは、人が書いた場所（PR のコメント）から、原文のまま写す。レビューする側が答えを作らない
+- 認める人は、物差しの `human_approvers`（GitHub のアカウント）に書く。空なら、どの答えも判定を変えない
+- 答えは、その回の head と問いの原文に結び付く。変更のあとは、もう一度答えてもらう
+- Orca の会話での答えは、`validate` から取りに行けないので、判定を変えない。PR のコメントで答えてもらう
 - 書き方は `skills/monosashi/references/result.md` の「人の答えの写し方」にある
+
+### 確かめられないこと（限界）
+
+`validate` は、コメントを書いたアカウントが `human_approvers` にいて、`type` が `User` で、GitHub App を通していないことまでは確かめる。しかし、**同じアカウントで `gh` を使う Bot が書いたコメントと、その人が Web やスマホのアプリで書いたコメントは区別できない。**
+
+- `gh` は OAuth App のトークン（`gho_` で始まる）で動く。この形で書いたコメントは、REST API の記録で `user.type` が `User`、`performed_via_github_app` が `null` になり、Web から書いたコメントと同じ形になる（2026-12-09 に mon50 の repo のコメントで確かめた。`performed_via_github_app` が埋まるのは、GitHub App から書いたコメントだけだった）
+- 本文の AI の印（`Generated with [Claude Code]` など）は弾くが、印を付けない Bot は弾けない
+
+区別できるようにするには、Bot に人と別の書き手を持たせる。たとえば Bot を GitHub App か別のアカウントで動かすと、Bot のコメントは `type: Bot` か別のアカウント名になり、`validate` が落とす。そうするまでは、`human_approvers` の人のアカウントの `gh` を Bot に使わせる限り、「人が書いた」ことは保証できない。
 
 ## 設計思想
 
