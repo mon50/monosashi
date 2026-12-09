@@ -72,10 +72,10 @@ See [CHANGELOG.md](https://github.com/mon50/monosashi/blob/v1.0.0/CHANGELOG.md) 
    git commit -am "docs: 1.0.0 の日付を書く" && git push origin main
    ```
 
-6. その commit の CI が終わるまで待つ。push の直後は run がまだ無いので、run が出るまで10秒ごとに探してから見守る。最後に `green` と出れば次へ進む。`red` と出たら tag を打たずに直す。
+6. その commit の CI が終わるまで待つ。push の直後は run がまだ無いので、10秒ごとに最大30回（約5分）探してから見守る。最後に `green` と出れば次へ進む。`red` と出たら tag を打たずに直す。`no run` と出たら、その commit の CI が動いていない（CI を飛ばした commit など）ので、tag を打たずに Actions の画面を確かめる。
 
    ```bash
-   sha=$(git rev-parse HEAD); id=""; until [ -n "$id" ]; do sleep 10; id=$(gh run list --branch main --commit "$sha" --limit 1 --json databaseId --jq '.[0].databaseId // empty'); done; gh run watch --exit-status "$id" && echo green || echo red
+   sha=$(git rev-parse HEAD); id=""; for i in $(seq 1 30); do sleep 10; id=$(gh run list --branch main --commit "$sha" --limit 1 --json databaseId --jq '.[0].databaseId // empty'); [ -n "$id" ] && break; done; if [ -z "$id" ]; then echo "no run"; else gh run watch --exit-status "$id" && echo green || echo red; fi
    ```
 
 7. 弱点の非公開の知らせを受け付ける（`SECURITY.md` が案内する窓口。今は切ってある）。Release を出す前に開いておく。
