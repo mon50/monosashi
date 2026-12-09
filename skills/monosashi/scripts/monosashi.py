@@ -62,8 +62,12 @@ def fail(msg, code=2):
     sys.exit(code)
 
 
+# git replace で別の中身を見せられないよう、この script の git はすべて置き換えを使わずに動かす
+GIT_ENV = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1")
+
+
 def git(repo, *args):
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", str(repo), *args], env=GIT_ENV, capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()[:200]}")
     return r.stdout
@@ -802,20 +806,20 @@ def find_previous(repo, head, explicit=None, pr=None):
 
 
 def is_ancestor(repo, a, b):
-    r = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", a, b], capture_output=True)
+    r = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", a, b], env=GIT_ENV, capture_output=True)
     return r.returncode == 0
 
 
 def resolve_commit(repo, ref):
     """ref を commit の名前にする。手元に無ければ origin から取ってみる（force push で消えた前回の head のため）。"""
     for attempt in range(2):
-        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], capture_output=True, text=True)
+        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], env=GIT_ENV, capture_output=True, text=True)
         if r.returncode == 0:
             return r.stdout.strip(), attempt == 1
         if attempt == 0:
             try:
                 subprocess.run(["git", "-C", str(repo), "fetch", "--quiet", "--no-tags", "origin", ref],
-                               capture_output=True, text=True, timeout=30)
+                               env=GIT_ENV, capture_output=True, text=True, timeout=30)
             except (subprocess.TimeoutExpired, OSError):
                 pass
     return None, False
@@ -830,9 +834,34 @@ def own_patch_id(repo, base, head):
     diff = git(repo, "diff", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", mb, head, "--")
     if not diff.strip():
         return mb, None, True
-    r = subprocess.run(["git", "-C", str(repo), "patch-id", "--verbatim"], input=diff, capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", str(repo), "patch-id", "--verbatim"], input=diff, env=GIT_ENV, capture_output=True, text=True)
     pid = (r.stdout.split() or [""])[0] if r.returncode == 0 else ""
     return mb, (pid or None), False
+
+
+def history_overrides(repo):
+    """git replace（refs/replace/）や grafts（info/grafts）があれば、その名前を返す。あれば中身の比べを信じない。"""
+    found = []
+    try:
+        if git(repo, "for-each-ref", "--count=1", "refs/replace/").strip():
+            found.append("refs/replace/")
+        gp = git(repo, "rev-parse", "--git-path", "info/grafts").strip()
+        gp = gp if os.path.isabs(gp) else os.path.join(str(repo), gp)
+        if os.path.exists(gp):
+            found.append("info/grafts")
+    except RuntimeError:
+        found.append("git の設定を読めない")
+    return "・".join(found)
+
+
+def pr_base_sha(pr, fetch=None):
+    """PR の base の sha を GitHub から取る。手元の refs/remotes/origin/... は Bot が向け直せるため使わない。"""
+    m = re.match(r"^([\w.-]+)/([\w.-]+)#(\d+)$", pr or "")
+    if not m:
+        return None
+    info = (fetch or gh_fetch)(f"repos/{m.group(1)}/{m.group(2)}/pulls/{m.group(3)}") or {}
+    sha = (info.get("base") or {}).get("sha")
+    return sha if sha and re.fullmatch(r"[0-9a-f]{40}", sha) else None
 
 
 ROUND_HOW = "base を除いた差分（merge-base から head まで、文脈3行）の git patch-id --verbatim を比べた"
@@ -858,6 +887,10 @@ def round_basis(repo, base, prev_head, head):
     out["previous_head"] = ph
     if fetched:
         out["fetched_previous"] = True
+    tampered = history_overrides(repo)
+    if tampered:
+        out["note"] = f"手元の clone に履歴を差し替える物（{tampered}）があるので、中身を比べない。1往復に数えた"
+        return out
     if ph == cur:
         out.update({"counted": False, "note": "前回と同じ head。往復に数えない"})
         return out
@@ -869,7 +902,7 @@ def round_basis(repo, base, prev_head, head):
         return out
     out.update({"previous_base": pmb, "base": cmb, "previous_patch_id": ppid, "patch_id": cpid})
     if pempty and cempty:
-        out.update({"counted": False, "note": "前回も今も、base を除いた差分が空。往復に数えない"})
+        out["note"] = "前回も今も、base を除いた差分が空。base の指し先が疑わしいので、1往復に数えた"
     elif (ppid is None and not pempty) or (cpid is None and not cempty):
         out["note"] = "git patch-id が id を返さなかったので、中身を比べられない。1往復に数えた"
     elif ppid is not None and ppid == cpid:
@@ -936,7 +969,9 @@ def cmd_triage(a):
     basis = None
     if prev:
         ph = prev.get("head")
-        basis = round_basis(a.repo, a.base, ph, a.head)
+        gh_base = pr_base_sha(a.pr)
+        basis = round_basis(a.repo, gh_base or a.base, ph, a.head)
+        basis["base_from"] = "GitHub の PR の base.sha" if gh_base else f"手元の {a.base}（--pr が無いか、GitHub から取れない）"
         rnd = int(prev.get("round", 1)) + (1 if basis["counted"] else 0)
         if ph and is_ancestor(a.repo, ph, a.head):
             srows = [r for r in numstat_rows(a.repo, f"{ph}...{a.head}", ruler) if not r["skip"]]
@@ -1111,9 +1146,9 @@ REQ = {
 
 GH_COMMENT_URL = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+)/(?:pull|issues)/(\d+)#issuecomment-(\d+)$")
 # 承認のコメントの1行目。問いの番号・認めたか・head は、この行からだけ読む（結果に Bot が書いた値は使わない）
-DECISION_LINE = re.compile(r"^\s*(承認|却下)\s+(H\d+)\s+([0-9a-f]{12,40})\s*$")
+DECISION_LINE = re.compile(r"^\s*(承認|却下)\s+(H\d+)\s+(\S+)\s*$")
+SHA_FULL = re.compile(r"[0-9a-f]{40}")
 DECISION_LIKE = re.compile(r"^\s*(承認|却下)\s+H\d+", re.M)
-SHA_MIN = 12  # 頭がそろう commit を作られないよう、sha は12文字以上
 PR_REF = re.compile(r"^([\w.-]+)/([\w.-]+)#(\d+)$")
 ANSWER_AT_SLACK = 120  # 写した日時と、GitHub が記録した日時の差として許す秒数
 APPROVERS_FILE = ".monosashi/config.json"
@@ -1200,10 +1235,10 @@ def gh_fetch(path):
         return None
 
 
-def same_sha(short, full):
-    """承認の行の sha（12文字以上）が、40文字の sha の頭と一致するか。"""
-    short, full = (short or "").lower(), (full or "").lower()
-    return len(short) >= SHA_MIN and len(full) == 40 and full.startswith(short)
+def same_sha(a, b):
+    """承認の行の sha が、PR の今の head と40文字すべて同じか。頭だけの一致は認めない（頭がそろう commit を作れるため）。"""
+    a, b = (a or "").lower(), (b or "").lower()
+    return bool(SHA_FULL.fullmatch(a)) and a == b
 
 
 def pr_context(owner, name, num, fetch=gh_fetch):
@@ -1239,22 +1274,12 @@ def pr_context(owner, name, num, fetch=gh_fetch):
     return ctx
 
 
-def same_round_by_recompute(repo, base, prev_sha, head):
-    """前の head への承認を、今の head にも使ってよいか。validate が --repo で round_basis を計算し直して決める。
-    結果やファイルに書かれた round_basis は使わない。"""
-    if not repo:
-        return None
-    for ref in (f"origin/{base}", base):
-        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], capture_output=True, text=True)
-        if r.returncode == 0:
-            return round_basis(repo, ref, prev_sha, head)
-    return None
-
-
-def verify_answer(x, result, target, repo, ctx, fetch=gh_fetch, used=None):
+def verify_answer(x, result, target, ctx, fetch=gh_fetch, used=None):
     """1つの答えを、PR の会話欄のコメントを取りに行って確かめる。返り値は {"ok", "why", "checked"}。
     問いの番号・認めたか・head は、コメントの1行目「承認 H1 <sha>」（認めないなら「却下 H1 <sha>」）からだけ読む。
-    今の head・認める人は、GitHub から取った ctx だけを使う。
+    今の head・認める人は、GitHub から取った ctx だけを使う。sha は今の head と40文字すべて同じときだけ認める。
+    前の head への承認は、中身が同じ rebase でも引き継がない。中身が同じかを手元の clone で計算すると、
+    Bot が clone（refs/remotes や git replace）を書き換えて、中身を変えた push に前の承認を通せるため。
     確かめられない物（Orca の event、PR が分からない、gh が使えないなど）は ok: false で、問いは待つまま残る。"""
     checked = []
 
@@ -1301,7 +1326,7 @@ def verify_answer(x, result, target, repo, ctx, fetch=gh_fetch, used=None):
     first, _, rest = body.strip().partition("\n")
     lm = DECISION_LINE.match(first)
     if not lm:
-        return no(f"コメントの1行目が「承認 H1 <head の sha {SHA_MIN}文字以上>」か「却下 H1 <sha>」の形でない")
+        return no("コメントの1行目が「承認 H1 <head の sha 40文字>」か「却下 H1 <sha>」の形でない")
     if DECISION_LIKE.search(rest):
         return no("2行目より後にも承認・却下の行がある。1つのコメントには1つの答えだけを書く")
     verb, qid, sha = lm.groups()
@@ -1314,15 +1339,13 @@ def verify_answer(x, result, target, repo, ctx, fetch=gh_fetch, used=None):
     q = {h.get("id"): h for h in result.get("human_decisions", [])}.get(qid) or {}
     if (x.get("question") or "").strip() != (q.get("question") or "").strip():
         return no("question が、今回の問いの原文と違う（前の回や別の問いへの答え）")
+    if not SHA_FULL.fullmatch(sha.lower()):
+        return no(f"1行目の sha（{sha}）が40文字でない。PR の今の head の sha を40文字すべて書いてもらう")
     if (x.get("head") or "").lower() != sha.lower():
         return no("head が、コメントの1行目の sha と違う")
-    if same_sha(sha, ctx["head"]):
-        checked.append("1行目の sha が、GitHub の PR の今の head と同じ")
-    else:
-        rb = same_round_by_recompute(repo, ctx["base"], sha, ctx["head"])
-        if not rb or rb.get("counted") is not False:
-            return no(f"1行目の sha（{sha}）が、GitHub の PR の今の head と違う（前の回の答え。今の head でもう一度答えてもらう）")
-        checked.append("1行目の sha は前の head で、validate が計算し直した round_basis で中身が同じ")
+    if not same_sha(sha, ctx["head"]):
+        return no(f"1行目の sha（{sha[:12]}…）が、GitHub の PR の今の head と違う（前の回の答え。rebase だけでも、今の head でもう一度答えてもらう）")
+    checked.append("1行目の sha が、GitHub の PR の今の head と40文字すべて同じ")
     ct, at = parse_time(c.get("created_at")), parse_time(x.get("at"))
     if not ct or not at or abs((ct - at).total_seconds()) > ANSWER_AT_SLACK:
         return no(f"at（{x.get('at')}）が、GitHub の記録（{c.get('created_at')}）と合わない")
@@ -1337,7 +1360,8 @@ def verify_answer(x, result, target, repo, ctx, fetch=gh_fetch, used=None):
 
 def verify_answers(result, ruler=None, pr=None, repo=None, fetch=None):
     """すべての答えを確かめ、verification を書き直す。結果のファイルに書かれていた verification は信じない。
-    ruler・結果の round_basis と change.head_sha・--triage のファイルは使わない。今の head と認める人は GitHub から取る。"""
+    ruler・結果の round_basis と change.head_sha・--triage のファイル・手元の clone（repo）は使わない。
+    今の head と認める人は GitHub から取る。repo は呼び出しの形を変えないために受け取るだけ。"""
     fetch = fetch or gh_fetch
     target = pr or (result.get("change") or {}).get("pr")
     ctx = None
@@ -1349,7 +1373,7 @@ def verify_answers(result, ruler=None, pr=None, repo=None, fetch=None):
                 if ctx is None and (x.get("source") or {}).get("kind") == "github":
                     pm = PR_REF.match(target or "")
                     ctx = pr_context(*pm.groups(), fetch=fetch) if pm else {"error": "どの PR のレビューか分からない"}
-                x["verification"] = verify_answer(x, result, target, repo, ctx or {}, fetch, used)
+                x["verification"] = verify_answer(x, result, target, ctx or {}, fetch, used)
             except Exception as e:  # 形の崩れた答えは check_human_answers が落とす。ここでは待つまま残す
                 x["verification"] = {"ok": False, "why": f"確かめる途中で失敗した（{type(e).__name__}）", "checked": []}
     return result

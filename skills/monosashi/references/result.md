@@ -140,7 +140,7 @@
 
 ## 人の答えの写し方
 
-答えを待つ問い（`blocking: true`）には、人が PR の会話欄に、1行目が `承認 H1 <head の sha 12文字以上>`（認めないなら `却下 H1 <sha>`）のコメントで答える（README の「人が決めたことの書き方」）。そのコメントを `human_answers` に1問1件で写す。`validate --pr owner/name#12 --repo <repo>` がコメントを GitHub から取りに行って確かめ、待つ問いすべてに確かめた `承認` がそろったときだけ、判定を「人が決めるまで待つ」から外す。
+答えを待つ問い（`blocking: true`）には、人が PR の会話欄に、1行目が `承認 H1 <head の sha 40文字>`（認めないなら `却下 H1 <sha>`）のコメントで答える（README の「人が決めたことの書き方」）。そのコメントを `human_answers` に1問1件で写す。`validate --pr owner/name#12 --repo <repo>` がコメントを GitHub から取りに行って確かめ、待つ問いすべてに確かめた `承認` がそろったときだけ、判定を「人が決めるまで待つ」から外す。
 
 - **人が書いたコメントから、本文全体をそのまま写す。** 答えを作らない。要約しない。一部だけを写さない。会話の流れから「認めたはず」と読み取らない。審査する側が答えを作れると、人が決める線が消えるため
 - `decision`・`approved`・`head`: コメントの1行目の問いの番号、`承認` なら true・`却下` なら false、sha。`validate` は1行目からだけ読み、ここに書いた値と違えば確かめられないとする
@@ -156,17 +156,17 @@
 2. PR の base が repo の default_branch で、`by` が default_branch の `.monosashi/config.json` の `human_approvers` にいる（GitHub から読む。`--ruler` や利用者の設定は使わない）
 3. コメントを書いた人が `by` と同じで、`type` が `User`、GitHub App を通していない
 4. `text` がコメントの本文全体と一致し、AI が書いた印（`Generated with [Claude Code]` など）が無い
-5. 1行目が `承認|却下 H<番号> <sha 12文字以上>` の形で、2行目より後に承認・却下の行が無く、番号・認めたかが `decision`・`approved` と同じ、問いの原文が今回の問いと同じ
-6. 1行目の sha が、GitHub の PR の今の head と同じ（前の head は、`validate` が `--repo` で計算し直して中身が同じ rebase と分かったときだけ可。結果の `round_basis`・`change.head_sha`・`--triage` のファイルは使わない）。`at` が GitHub の記録と2分以内で合う
+5. 1行目が `承認|却下 H<番号> <sha 40文字>` の形で、2行目より後に承認・却下の行が無く、番号・認めたかが `decision`・`approved` と同じ、問いの原文が今回の問いと同じ
+6. 1行目の sha が、GitHub の PR の今の head と40文字すべて同じ（前の head への承認は、中身が同じ rebase でも引き継がない。結果の `round_basis`・`change.head_sha`・`--triage` のファイル・手元の clone は使わない）。`at` が GitHub の記録と2分以内で合う
 7. 同じコメントを、ほかの問いへの答えに使っていない
 
 確かめられないこと: その人のトークンを持つ道具（Bot など）が書いたコメントと、その人が手で書いたコメントは、GitHub の記録では区別できない（README の「確かめられないこと」）。
 
 ```json
 {"human_answers": [{
-  "decision": "H1", "question": "workflow の変更を入れてよいですか", "head": "c5809754ea39",
+  "decision": "H1", "question": "workflow の変更を入れてよいですか", "head": "c5809754ea39f1d2b7e6a0c4d8b3f5e9a1c2d7e6",
   "approved": true, "by": "mon50", "at": "2026-12-09T10:12:00+09:00",
-  "text": "承認 H1 c5809754ea39\nworkflow の変更はこれでよいです",
+  "text": "承認 H1 c5809754ea39f1d2b7e6a0c4d8b3f5e9a1c2d7e6\nworkflow の変更はこれでよいです",
   "source": { "kind": "github", "url": "https://github.com/owner/name/pull/12#issuecomment-123456" }
 }]}
 ```

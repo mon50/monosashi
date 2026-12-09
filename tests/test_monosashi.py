@@ -870,11 +870,49 @@ class RebaseRound(unittest.TestCase):
         self.assertIsNone(b["patch_id"])
         self.assertIn("patch-id", b["note"])
 
-    def test_both_empty_is_same(self):
+    def test_both_empty_is_counted(self):
+        # 前も今も差分が空のときは、base の指し先が疑わしいので数える（安全な側）
         main2 = commit_on(self.repo, self.base0, {"far.txt": "x\n"})
         sh(self.repo, "branch", "-f", "main", main2)
         b = self.basis(self.base0, main2)
-        self.assertFalse(b["counted"])
+        self.assertTrue(b["counted"])
+        self.assertIn("空", b["note"])
+
+    def test_tampered_local_origin_is_counted(self):
+        # Bot が手元の origin/main を今の head に向けると、前も今も差分が空になる。数える
+        old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
+        new = commit_on(self.repo, old, {"app.py": "def f():\n    return 2\n", "far.txt": "added\n"})
+        sh(self.repo, "update-ref", "refs/remotes/origin/main", new)
+        self.assertTrue(self.basis(old, new, base="origin/main")["counted"])
+
+    def test_github_base_sha_is_used(self):
+        self.assertEqual(m.pr_base_sha("mon50/x#10", lambda p: {"base": {"sha": "a" * 40}} if p == "repos/mon50/x/pulls/10" else None), "a" * 40)
+        self.assertIsNone(m.pr_base_sha("mon50/x#10", lambda p: None))
+        self.assertIsNone(m.pr_base_sha(None, lambda p: {"base": {"sha": "a" * 40}}))
+
+    def test_git_replace_is_counted(self):
+        old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
+        new = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n", "far.txt": "added\n"})
+        self.assertTrue(self.basis(old, new)["counted"])
+        sh(self.repo, "replace", new, old)  # new を old に見せかける
+        b = self.basis(old, new)
+        self.assertTrue(b["counted"])
+        self.assertIn("refs/replace/", b["note"])
+        # 置き換えを使わずに比べているので、差し替えた中身が見えない
+        self.assertNotEqual(m.git(str(self.repo), "rev-parse", f"{new}^{{tree}}").strip(),
+                            m.git(str(self.repo), "rev-parse", f"{old}^{{tree}}").strip())
+
+    def test_grafts_are_counted(self):
+        old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
+        main2 = commit_on(self.repo, self.base0, {"far.txt": "far moved\n"})
+        sh(self.repo, "branch", "-f", "main", main2)
+        new = commit_on(self.repo, main2, {"app.py": "def f():\n    return 2\n"})
+        self.assertFalse(self.basis(old, new)["counted"])
+        (self.repo / ".git" / "info").mkdir(exist_ok=True)
+        (self.repo / ".git" / "info" / "grafts").write_text(f"{new} {main2}\n", encoding="utf-8")
+        b = self.basis(old, new)
+        self.assertTrue(b["counted"])
+        self.assertIn("info/grafts", b["note"])
 
     def test_same_head_is_not_counted(self):
         old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
@@ -948,8 +986,8 @@ class HumanAnswers(unittest.TestCase):
         self.head = commit_on(self.repo, self.base0, {"src/a.ts": "x\n" * 9 + "y\n"}, "feat")
         self.pr_head, self.pr_base, self.default_branch = self.head, "main", "main"
         self.approvers_cfg = {"human_approvers": ["mon50"]}
-        self.comments = {"555": self.comment(f"承認 H1 {self.head[:12]}\nworkflow の変更はこれでよいです"),
-                         "556": self.comment(f"承認 H2 {self.head[:12]}\n続けてよいです")}
+        self.comments = {"555": self.comment(f"承認 H1 {self.head}\nworkflow の変更はこれでよいです"),
+                         "556": self.comment(f"承認 H2 {self.head}\n続けてよいです")}
         self.calls = []
 
     def comment(self, body, login="mon50", typ="User", app=None, at="2026-12-09T01:12:30Z"):
@@ -975,7 +1013,7 @@ class HumanAnswers(unittest.TestCase):
     def answer(self, i="H1", cid="555", **kw):
         c = self.comments[cid]
         a = {"decision": i, "approved": True, "by": "mon50", "at": "2026-12-09T10:12:00+09:00", "text": c["body"],
-             "head": self.head[:12], "question": Q if i == "H1" else Q2,
+             "head": self.head, "question": Q if i == "H1" else Q2,
              "source": {"kind": "github", "url": f"https://github.com/mon50/x/pull/10#issuecomment-{cid}"}}
         a.update(kw)
         return a
@@ -1027,7 +1065,7 @@ class HumanAnswers(unittest.TestCase):
         self.assertIn("H2 への答え", self.why(r))
 
     def test_rejection_line(self):
-        self.comments["555"] = self.comment(f"却下 H1 {self.head[:12]}\nまだです")
+        self.comments["555"] = self.comment(f"却下 H1 {self.head}\nまだです")
         r = self.res([self.answer()])  # Bot が approved: true と書いても、1行目は却下
         self.assertEqual(self.run_v(r)[1], "needs_human")
         self.assertIn("却下", self.why(r))
@@ -1067,17 +1105,45 @@ class HumanAnswers(unittest.TestCase):
         self.assertEqual(self.run_v(r)[1], "needs_human")
         self.assertIn("今の head と違う", self.why(r))
 
-    def test_same_content_rebase_keeps_approval(self):
-        # validate が --repo で計算し直して、中身が同じ rebase なら前の head への承認を使える
+    def test_same_content_rebase_does_not_keep_approval(self):
+        # 中身が同じ rebase でも、前の head への承認は引き継がない。今の head でもう一度答えてもらう
         main2 = commit_on(self.repo, self.base0, {"far.txt": "far moved\n"})
         sh(self.repo, "branch", "-f", "main", main2)
         self.pr_head = commit_on(self.repo, main2, {"src/a.ts": "x\n" * 9 + "y\n"}, "feat rebased")
         r = self.res([self.answer()])
-        self.assertEqual(self.run_v(r)[1], "pass", self.why(r))
-        # 中身を変えた push には使えない
-        self.pr_head = commit_on(self.repo, main2, {"src/a.ts": "x\n" * 9 + "w\n"}, "feat changed")
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("今の head と違う", self.why(r))
+
+    def changed_push(self):
+        """中身を変えた push。前の head（self.head）への承認は、この head に使えてはいけない。"""
+        main2 = commit_on(self.repo, self.base0, {"far.txt": "far moved\n"})
+        sh(self.repo, "branch", "-f", "main", main2)
+        self.pr_head = commit_on(self.repo, main2, {"src/a.ts": "x\n" * 9 + "evil\n"}, "feat changed")
+        return main2
+
+    def test_tampered_origin_ref_does_not_carry_approval(self):
+        # 4回目のレビューの攻撃1: 前の head の上に中身を変えた commit を積み、Bot が clone の origin/main を新しい head に向ける。
+        # すると前の head も今の head も「base を除いた差分」が空になり、中身が同じに見える
+        self.pr_head = commit_on(self.repo, self.head, {"src/b.ts": "evil\n"}, "feat changed")
+        sh(self.repo, "update-ref", "refs/remotes/origin/main", self.pr_head)
         r = self.res([self.answer()])
         self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("今の head と違う", self.why(r))
+
+    def test_git_replace_does_not_carry_approval(self):
+        # 4回目のレビューの攻撃2: Bot が git replace で、新しい head を前の head に見せかける
+        self.changed_push()
+        sh(self.repo, "replace", self.pr_head, self.head)
+        self.assertEqual(sh(self.repo, "rev-parse", f"{self.pr_head}^{{tree}}"), sh(self.repo, "rev-parse", f"{self.head}^{{tree}}"))
+        r = self.res([self.answer()])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("今の head と違う", self.why(r))
+
+    def test_validate_does_not_read_the_clone(self):
+        # 承認の確かめは手元の clone を使わない。--repo が壊れていても、今の head への承認は通り、前の head への承認は通らない
+        r = self.res([self.answer()])
+        m.verify_answers(r, DEFAULT, PR, "/nonexistent/clone", self.fetch)
+        self.assertTrue(r["human_answers"][0]["verification"]["ok"], self.why(r))
 
     def test_forged_round_basis_and_head_sha_are_ignored(self):
         old = self.head
@@ -1117,13 +1183,14 @@ class HumanAnswers(unittest.TestCase):
         self.assertFalse(any("ref=approvers-hack" in c for c in self.calls))
 
     def test_short_sha_keeps_waiting(self):
-        self.comments["555"] = self.comment(f"承認 H1 {self.head[:7]}")
-        r = self.res([self.answer(head=self.head[:7])])
-        self.assertEqual(self.run_v(r)[1], "needs_human")
-        self.assertIn("12文字以上", self.why(r))
+        for n in (7, 12, 39):
+            self.comments["555"] = self.comment(f"承認 H1 {self.head[:n]}")
+            r = self.res([self.answer(head=self.head[:n])])
+            self.assertEqual(self.run_v(r)[1], "needs_human")
+            self.assertIn("40文字でない", self.why(r))
 
     def test_second_decision_line_keeps_waiting(self):
-        self.comments["555"] = self.comment(f"承認 H1 {self.head[:12]}\n却下 H1 {self.head[:12]}")
+        self.comments["555"] = self.comment(f"承認 H1 {self.head}\n却下 H1 {self.head}")
         r = self.res([self.answer()])
         self.assertEqual(self.run_v(r)[1], "needs_human")
         self.assertIn("2行目より後", self.why(r))
@@ -1175,7 +1242,7 @@ class HumanAnswers(unittest.TestCase):
         for login, typ, app in [("Claude Code", "User", None), ("github-actions[bot]", "Bot", None),
                                 ("Copilot", "Bot", None), ("claude-bot", "User", None), ("monosashi-bot", "User", None),
                                 ("mon50", "Bot", None), ("mon50", "User", {"slug": "some-app"})]:
-            self.comments["555"] = self.comment(f"承認 H1 {self.head[:12]}", login, typ, app)
+            self.comments["555"] = self.comment(f"承認 H1 {self.head}", login, typ, app)
             r = self.res([self.answer()])
             self.assertEqual(self.run_v(r)[1], "needs_human", login)
         for name in ["Claude Code", "github-actions", "Copilot", "claude-bot", "monosashi-bot"]:
@@ -1183,7 +1250,7 @@ class HumanAnswers(unittest.TestCase):
             self.assertEqual(self.run_v(r)[1], "needs_human", name)
 
     def test_ai_signature_keeps_waiting(self):
-        self.comments["555"] = self.comment(f"承認 H1 {self.head[:12]}\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")
+        self.comments["555"] = self.comment(f"承認 H1 {self.head}\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")
         r = self.res([self.answer()])
         self.assertEqual(self.run_v(r)[1], "needs_human")
 

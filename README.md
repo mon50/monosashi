@@ -47,19 +47,19 @@ mkdir -p ~/.agents/skills && ln -s ~/src/monosashi/skills/monosashi ~/.agents/sk
 monosashi が「人が決めるまで待つ」とした問い（CI の workflow の変更、往復の上限など）には、人が PR の会話欄にコメントで答える。1行目は次の形にする。
 
 ```
-承認 H1 c5809754ea39
+承認 H1 c5809754ea39f1d2b7e6a0c4d8b3f5e9a1c2d7e6
 workflow の変更はこれでよいです
 ```
 
-- 1行目: `承認`（認めない答えは `却下`）、問いの番号（`H1`）、答えた時点の PR の head の sha（12文字以上）。2行目からは自由に書いてよいが、承認・却下の形の行は書かない（書くと落ちる）
+- 1行目: `承認`（認めない答えは `却下`）、問いの番号（`H1`）、答えた時点の PR の head の sha（40文字すべて。`git rev-parse HEAD` か PR の Commits の画面で写す）。2行目からは自由に書いてよいが、承認・却下の形の行は書かない（書くと落ちる）
 - 1つのコメントで答えるのは1つの問いだけ。問いが2つなら、コメントも2つ書く
-- 変更が入って head が変わったら、新しい head の sha でもう一度答える（中身が同じ rebase だけは前の sha のままでよい）
+- head が変わったら、新しい head の sha でもう一度答える。中身が同じ rebase でも答え直す（中身が同じかは手元の clone で計算するしかなく、clone は書き換えられるため）
 
 レビューする側は、そのコメントを本文ごと `human_answers` に写し、`validate --pr owner/name#12 --repo <repo>` を通し直す。問いの番号・認めたか・head は、`validate` がコメントの1行目からだけ読む。待つ問いすべてに確かめた `承認` がそろったときだけ、判定が変わる。
 
 - 人の答えは、人が書いたコメントから、本文全体をそのまま写す。レビューする側が答えを作らない。一部だけを写すと落ちる
 - 認める人は、repo の default_branch の `.monosashi/config.json` の `human_approvers`（GitHub のアカウント）だけで決まる。`validate` が GitHub から default_branch の版を読む。`--ruler`、利用者の設定（`~/.config/monosashi/config.json`）、呼び出しの指定、手元の clone では足せない。PR の base が default_branch でなければ、承認しない
-- 今の head は、`validate` が GitHub の PR から取る。結果の JSON や `--triage` のファイルに書かれた head や `round_basis` は使わない。前の head への承認を使えるのは、`validate` が `--repo` で計算し直して、中身が同じ rebase と分かったときだけ
+- 今の head は、`validate` が GitHub の PR から取る。結果の JSON や `--triage` のファイルに書かれた head や `round_basis` は使わない。承認は、1行目の sha が今の head と40文字すべて同じときだけ使う。中身が同じ rebase でも、前の head への承認は引き継がない。push したら、今の head でもう一度答えてもらう
 - Orca の会話での答えは、`validate` から取りに行けないので、判定を変えない
 - 書き方は `skills/monosashi/references/result.md` の「人の答えの写し方」にある
 
