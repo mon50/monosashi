@@ -14,6 +14,7 @@
 どのコマンドも結果を標準出力に JSON か Markdown で出し、診断は標準エラーに出す。
 """
 import argparse
+import base64
 import copy
 import fnmatch
 import json
@@ -21,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -60,8 +62,12 @@ def fail(msg, code=2):
     sys.exit(code)
 
 
+# git replace で別の中身を見せられないよう、この script の git はすべて置き換えを使わずに動かす
+GIT_ENV = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1")
+
+
 def git(repo, *args):
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", str(repo), *args], env=GIT_ENV, capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()[:200]}")
     return r.stdout
@@ -101,7 +107,7 @@ def expand_preset(layer, ignored):
 
 
 def merge_ruler(default, user, repo, call):
-    """後のものが勝つ。ただし repo が決めた block_on と human_paths は、call で減らせない。型は各層の値より先に当てる。"""
+    """後のものが勝つ。ただし repo が決めた block_on と human_paths は、call で減らせない。human_approvers は repo の層からだけ読む（validate は GitHub の base の版から読み直す）。型は各層の値より先に当てる。"""
     ruler = copy.deepcopy(default)
     ignored = []
     user, repo, call = (expand_preset(copy.deepcopy(x) if x else {}, ignored) for x in (user, repo, call))
@@ -116,6 +122,9 @@ def merge_ruler(default, user, repo, call):
         pol["decline"] = sorted(set(pol["decline"]) | set(lp.get("decline", [])))
     cp = call.pop("policies", None) or {}
     pol["decline"] = sorted(set(pol["decline"]) | set(cp.get("decline", [])))
+    if "human_approvers" in (user or {}):
+        ignored.append({"key": "human_approvers", "value": user.pop("human_approvers"),
+                        "why": "人の答えとして認める人は、base の .monosashi/config.json でだけ決める（利用者の設定では足せない）"})
     for layer in (user or {}, repo or {}):
         for k, v in layer.items():
             if k == "depth":
@@ -135,6 +144,8 @@ def merge_ruler(default, user, repo, call):
         elif k == "skip_paths" and not set(v) <= known_skip:
             ignored.append({"key": k, "value": v, "why": "見ないパスを、呼び出しで新しく足す指定（物差しにあるものから選ぶか、減らすだけにする）"})
             ruler[k] = sorted(set(v) & known_skip)
+        elif k == "human_approvers":
+            ignored.append({"key": k, "value": v, "why": "人の答えとして認める人は、base の .monosashi/config.json でだけ決める"})
         elif k == "depth":
             ruler["depth"].update(v)
         else:
@@ -795,8 +806,124 @@ def find_previous(repo, head, explicit=None, pr=None):
 
 
 def is_ancestor(repo, a, b):
-    r = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", a, b], capture_output=True)
+    r = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", a, b], env=GIT_ENV, capture_output=True)
     return r.returncode == 0
+
+
+def resolve_commit(repo, ref):
+    """ref を commit の名前にする。手元に無ければ origin から取ってみる（force push で消えた前回の head のため）。"""
+    for attempt in range(2):
+        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], env=GIT_ENV, capture_output=True, text=True)
+        if r.returncode == 0:
+            return r.stdout.strip(), attempt == 1
+        if attempt == 0:
+            try:
+                subprocess.run(["git", "-C", str(repo), "fetch", "--quiet", "--no-tags", "origin", ref],
+                               env=GIT_ENV, capture_output=True, text=True, timeout=30)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+    return None, False
+
+
+def own_patch_id(repo, base, head):
+    """base を除いた、この変更だけの差分の指紋。merge-base から head までを文脈3行つきで出し、git patch-id --verbatim に通す。
+    返り値は (merge-base, id, 差分が空か)。id は失敗したとき None。
+    --verbatim なので、空白・字下げ・末尾の改行の違いを別の中身とみなす。文脈行を含むので、行を別の位置へ動かした変更も別の中身になる。
+    base が PR の行の3行以内を変えた rebase も別の中身になり、1往復に数える（安全な側）。"""
+    mb = git(repo, "merge-base", base, head).strip()
+    diff = git(repo, "diff", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", mb, head, "--")
+    if not diff.strip():
+        return mb, None, True
+    r = subprocess.run(["git", "-C", str(repo), "patch-id", "--verbatim"], input=diff, env=GIT_ENV, capture_output=True, text=True)
+    pid = (r.stdout.split() or [""])[0] if r.returncode == 0 else ""
+    return mb, (pid or None), False
+
+
+def history_overrides(repo):
+    """浅い clone、git replace（refs/replace/）、grafts（info/grafts）があれば、その名前を返す。あれば中身の比べを信じない。"""
+    found = []
+    try:
+        if git(repo, "rev-parse", "--is-shallow-repository").strip() == "true":
+            found.append("浅い clone（shallow）")
+        if git(repo, "for-each-ref", "--count=1", "refs/replace/").strip():
+            found.append("refs/replace/")
+        gp = git(repo, "rev-parse", "--git-path", "info/grafts").strip()
+        gp = gp if os.path.isabs(gp) else os.path.join(str(repo), gp)
+        if os.path.exists(gp):
+            found.append("info/grafts")
+    except RuntimeError:
+        found.append("git の設定を読めない")
+    return "・".join(found)
+
+
+def pr_base_sha(pr, fetch=None):
+    """PR の base の sha を GitHub から取る。手元の refs/remotes/origin/... は Bot が向け直せるため使わない。"""
+    m = re.match(r"^([\w.-]+)/([\w.-]+)#(\d+)$", pr or "")
+    if not m:
+        return None
+    info = (fetch or gh_fetch)(f"repos/{m.group(1)}/{m.group(2)}/pulls/{m.group(3)}") or {}
+    sha = (info.get("base") or {}).get("sha")
+    return sha if sha and re.fullmatch(r"[0-9a-f]{40}", sha) else None
+
+
+def decide_round(repo, pr, prev_head, head, fetch=None):
+    """往復に数えるかを決める。base は GitHub の PR の base.sha だけを使う。
+    取れないとき（--pr が無い、gh が失敗）は、手元の base ブランチは Bot が向け直せるので、比べずに1往復に数える。"""
+    gh_base = pr_base_sha(pr, fetch)
+    if not gh_base:
+        return {"counted": True, "how": ROUND_HOW, "previous_head": prev_head, "head": None, "base_from": None,
+                "note": "GitHub の PR の base.sha を取れない（--pr が無いか、gh が失敗した）ので、中身を比べない。1往復に数えた"}
+    basis = round_basis(repo, gh_base, prev_head, head)
+    basis["base_from"] = "GitHub の PR の base.sha"
+    return basis
+
+
+ROUND_HOW = "base を除いた差分（merge-base から head まで、文脈3行）の git patch-id --verbatim を比べた"
+
+
+def round_basis(repo, base, prev_head, head):
+    """前回の head と今の head の中身が同じかを決め、その根拠を返す。同じなら往復の回数を増やさない。
+    確かめられないとき（head が無い、差分や patch-id を作れない）は、いつも1往復に数える。"""
+    out = {"counted": True, "how": ROUND_HOW, "previous_head": prev_head, "head": None}
+    cur, _ = resolve_commit(repo, head)
+    out["head"] = cur
+    if not prev_head:
+        out["note"] = "前回の結果に head が無いので、中身を比べられない。1往復に数えた"
+        return out
+    if not re.fullmatch(r"[0-9a-f]{7,40}", prev_head):
+        # HEAD やブランチの名前は、今の head を指してしまう。commit の番号のときだけ比べる
+        out["note"] = "前回の head が commit の番号でない（save を通していない結果）ので、中身を比べられない。1往復に数えた"
+        return out
+    ph, fetched = resolve_commit(repo, prev_head)
+    if not ph or not cur:
+        out["note"] = "前回の head が手元にも origin にも無いので、中身を比べられない。1往復に数えた"
+        return out
+    out["previous_head"] = ph
+    if fetched:
+        out["fetched_previous"] = True
+    tampered = history_overrides(repo)
+    if tampered:
+        out["note"] = f"手元の clone に履歴を差し替える物（{tampered}）があるので、中身を比べない。1往復に数えた"
+        return out
+    if ph == cur:
+        out.update({"counted": False, "note": "前回と同じ head。往復に数えない"})
+        return out
+    try:
+        pmb, ppid, pempty = own_patch_id(repo, base, ph)
+        cmb, cpid, cempty = own_patch_id(repo, base, cur)
+    except RuntimeError as e:
+        out["note"] = f"差分を作れないので、1往復に数えた（{str(e)[:120]}）"
+        return out
+    out.update({"previous_base": pmb, "base": cmb, "previous_patch_id": ppid, "patch_id": cpid})
+    if pempty and cempty:
+        out["note"] = "前回も今も、base を除いた差分が空。base の指し先が疑わしいので、1往復に数えた"
+    elif (ppid is None and not pempty) or (cpid is None and not cempty):
+        out["note"] = "git patch-id が id を返さなかったので、中身を比べられない。1往復に数えた"
+    elif ppid is not None and ppid == cpid:
+        out.update({"counted": False, "note": "base を除いた差分が前回と同じ（rebase や base の取り込みだけ）。往復に数えない"})
+    else:
+        out["note"] = "base を除いた差分が前回と違う。1往復に数えた"
+    return out
 
 
 def numstat_rows(repo, rng, ruler):
@@ -853,9 +980,11 @@ def cmd_triage(a):
     rnd = 1
     prev, prev_src = find_previous(a.repo, a.head, a.previous, a.pr)
     since = None
+    basis = None
     if prev:
-        rnd = int(prev.get("round", 1)) + 1
         ph = prev.get("head")
+        basis = decide_round(a.repo, a.pr, ph, a.head)
+        rnd = int(prev.get("round", 1)) + (1 if basis["counted"] else 0)
         if ph and is_ancestor(a.repo, ph, a.head):
             srows = [r for r in numstat_rows(a.repo, f"{ph}...{a.head}", ruler) if not r["skip"]]
             since = {"range": f"{ph}...{a.head}", "files": len(srows), "lines": sum(r["lines"] for r in srows), "per_file": srows}
@@ -868,7 +997,7 @@ def cmd_triage(a):
     reader, reader_why = guess_reader(ruler.get("reader", "auto"), authors, a.me or my_email(a.repo))
     out = {"range": rng, "files": len(reviewed), "lines": lines, "kinds": sorted(kinds),
            "commits": commits, "human_paths_hit": human_hits, "skipped_by_ruler": [r["path"] for r in rows if r["skip"]],
-           "round": rnd, "over_round_max": rnd > ruler.get("round_max", 3),
+           "round": rnd, "round_basis": basis, "over_round_max": rnd > ruler.get("round_max", 3),
            "suggested_depth": depth, "reasons": reasons,
            "reader": reader, "reader_reason": reader_why, "weakening_signals": signals,
            "guarantee_signals": guarantees, "guard_config": guard_config(a.repo, a.base),
@@ -1027,6 +1156,241 @@ REQ = {
 }
 
 
+GH_COMMENT_URL = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+)/(?:pull|issues)/(\d+)#issuecomment-(\d+)$")
+# 承認のコメントの1行目。問いの番号・認めたか・head は、この行からだけ読む（結果に Bot が書いた値は使わない）
+DECISION_LINE = re.compile(r"^\s*(承認|却下)\s+(H\d+)\s+(\S+)\s*$")
+SHA_FULL = re.compile(r"[0-9a-f]{40}")
+DECISION_LIKE = re.compile(r"^\s*(承認|却下)\s+H\d+", re.M)
+PR_REF = re.compile(r"^([\w.-]+)/([\w.-]+)#(\d+)$")
+ANSWER_AT_SLACK = 120  # 写した日時と、GitHub が記録した日時の差として許す秒数
+APPROVERS_FILE = ".monosashi/config.json"
+BOT_SIGNS = ("Generated with [Claude Code]", "<!-- monosashi", "Co-Authored-By: Claude")
+
+
+def answered(result):
+    """人が認めた（approved: true）答えで、validate が出どころを取りに行って確かめた（verification.ok）物の、問いの id。"""
+    return {x.get("decision") for x in result.get("human_answers") or []
+            if isinstance(x, dict) and x.get("approved") is True and (x.get("verification") or {}).get("ok") is True}
+
+
+def waiting(result):
+    """答えを待つ問いのうち、まだ確かめた人の答えでそろっていない物。判定と表示は、これで「待つ」を決める。"""
+    done = answered(result)
+    return [h for h in result.get("human_decisions", []) if h.get("blocking") and h.get("id") not in done]
+
+
+def parse_time(s):
+    try:
+        t = datetime.fromisoformat(str(s).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else None
+
+
+def check_human_answers(result):
+    """人の答え（human_answers）の形を確かめる。中身が本当に人の答えかは verify_answers が出どころを取りに行って確かめる。"""
+    errs = []
+    ans = result.get("human_answers")
+    if ans is None:
+        return errs
+    if not isinstance(ans, list):
+        return ["human_answers は配列で書いてください"]
+    blocking = {h.get("id") for h in result.get("human_decisions", []) if h.get("blocking")}
+    seen, urls = set(), set()
+    for i, x in enumerate(ans):
+        name = f"human_answers[{i}]"
+        if not isinstance(x, dict):
+            errs.append(f"{name}: {{decision, approved, by, at, text, head, question, source}} の形で書いてください")
+            continue
+        for k in ("decision", "by", "at", "text", "head", "question"):
+            if not isinstance(x.get(k), str) or not x[k].strip():
+                errs.append(f"{name} に {k} がありません")
+        if not isinstance(x.get("approved"), bool):
+            errs.append(f"{name}: approved（人が認めたか）を true か false で書いてください")
+        d = x.get("decision")
+        if d and d not in blocking:
+            errs.append(f"{name}: decision（{d}）が、答えを待つ問い（blocking が true の human_decisions）のどれとも対応しません")
+        if d in seen:
+            errs.append(f"{name}: {d} への答えが2つあります。最後の答えだけを書いてください")
+        seen.add(d)
+        if isinstance(x.get("at"), str) and x["at"].strip() and not parse_time(x["at"]):
+            errs.append(f"{name}: at は時差つきの日時（ISO 8601。例 2026-12-09T10:00:00+09:00）で書いてください")
+        src = x.get("source")
+        if not isinstance(src, dict) or not src:
+            errs.append(f"{name}: source（答えの出どころ）がありません。人が書いた場所を、Orca の item と event か、PR のコメントの URL で書いてください")
+            continue
+        kind = src.get("kind")
+        if kind == "orca":
+            for k in ("item", "event"):
+                if not str(src.get(k) or "").strip():
+                    errs.append(f"{name}: source.kind が orca なら、source.{k}（番号）を書いてください")
+        elif kind == "github":
+            url = str(src.get("url") or "")
+            if not GH_COMMENT_URL.match(url):
+                errs.append(f"{name}: source.url は PR の会話欄のコメントの URL（https://github.com/owner/name/pull/12#issuecomment-123）で書いてください。"
+                            "review と行コメントは出どころにしません（GitHub App が書いたかを確かめる欄が無いため）")
+            elif url in urls:
+                errs.append(f"{name}: 同じコメント（{url}）を2つの答えに使っています。1つのコメントは1つの問いへの答えです")
+            urls.add(url)
+        else:
+            errs.append(f"{name}: source.kind は orca か github のどちらか")
+    return errs
+
+
+def gh_fetch(path):
+    r = subprocess.run(["gh", "api", path], capture_output=True, text=True)
+    if r.returncode:
+        return None
+    try:
+        return json.loads(r.stdout)
+    except json.JSONDecodeError:
+        return None
+
+
+def same_sha(a, b):
+    """承認の行の sha が、PR の今の head と40文字すべて同じか。頭だけの一致は認めない（頭がそろう commit を作れるため）。"""
+    a, b = (a or "").lower(), (b or "").lower()
+    return bool(SHA_FULL.fullmatch(a)) and a == b
+
+
+def pr_context(owner, name, num, fetch=gh_fetch):
+    """確かめに使う PR の事実を、GitHub からだけ取る。結果の JSON や --triage のファイルは使わない（Bot が書けるため）。
+    返り値は {head, base, default_branch, approvers, how} か {error}。"""
+    pr = fetch(f"repos/{owner}/{name}/pulls/{num}")
+    head = ((pr or {}).get("head") or {}).get("sha")
+    base = ((pr or {}).get("base") or {}).get("ref")
+    if not head or not base or not re.fullmatch(r"[0-9a-f]{40}", head):
+        return {"error": "PR の head と base を GitHub から取れない"}
+    repo = fetch(f"repos/{owner}/{name}")
+    default = (repo or {}).get("default_branch")
+    if not default:
+        return {"error": "repo の default_branch を GitHub から取れない"}
+    if base != default:
+        return {"error": f"PR の base（{base}）が default_branch（{default}）でない。認める人の一覧を書き換えたブランチへ向け直せるため、承認しない"}
+    f = fetch(f"repos/{owner}/{name}/contents/{APPROVERS_FILE}?ref={default}")
+    how = f"default_branch（{default}）の {APPROVERS_FILE}"
+    ctx = {"head": head, "base": base, "default_branch": default, "how": how, "approvers": []}
+    if not f or not f.get("content"):
+        ctx["error"] = f"{how} が無い"
+        return ctx
+    try:
+        cfg = json.loads(base64.b64decode(f["content"]).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        ctx["error"] = f"{how} を JSON として読めない"
+        return ctx
+    names = cfg.get("human_approvers") if isinstance(cfg, dict) else None
+    if not isinstance(names, list) or not names:
+        ctx["error"] = f"{how} に human_approvers が無い"
+        return ctx
+    ctx["approvers"] = [str(n).lower() for n in names]
+    return ctx
+
+
+def verify_answer(x, result, target, ctx, fetch=gh_fetch, used=None):
+    """1つの答えを、PR の会話欄のコメントを取りに行って確かめる。返り値は {"ok", "why", "checked"}。
+    問いの番号・認めたか・head は、コメントの1行目「承認 H1 <sha>」（認めないなら「却下 H1 <sha>」）からだけ読む。
+    今の head・認める人は、GitHub から取った ctx だけを使う。sha は今の head と40文字すべて同じときだけ認める。
+    前の head への承認は、中身が同じ rebase でも引き継がない。中身が同じかを手元の clone で計算すると、
+    Bot が clone（refs/remotes や git replace）を書き換えて、中身を変えた push に前の承認を通せるため。
+    確かめられない物（Orca の event、PR が分からない、gh が使えないなど）は ok: false で、問いは待つまま残る。"""
+    checked = []
+
+    def no(why):
+        return {"ok": False, "why": why, "checked": checked}
+
+    src = x.get("source") or {}
+    if src.get("kind") != "github":
+        return no("Orca の event は validate から取りに行けないので、確かめられない。PR のコメントで答えてもらう")
+    pm = PR_REF.match(target or "")
+    if not pm:
+        return no("どの PR のレビューか分からない（validate --pr owner/name#12 か change.pr）")
+    m = GH_COMMENT_URL.match(src.get("url") or "")
+    if not m:
+        return no("source.url が PR の会話欄のコメントの URL でない（review と行コメントは出どころにしない）")
+    owner, name, num, cid = m.groups()
+    if (owner.lower(), name.lower(), num) != (pm.group(1).lower(), pm.group(2).lower(), pm.group(3)):
+        return no(f"source.url が、このレビューの PR（{target}）のコメントでない")
+    checked.append("URL がこの PR のもの")
+    if ctx.get("error"):
+        return no(f"人の答えを確かめられない（{ctx['error']}）")
+    how = ctx["how"]
+    by = str(x.get("by") or "").strip()
+    if by.lower() not in ctx["approvers"]:
+        return no(f"by（{by}）が、{how} の human_approvers にいない")
+    checked.append(f"by が {how} の human_approvers にいる")
+    c = fetch(f"repos/{owner}/{name}/issues/comments/{cid}")
+    if not c:
+        return no("GitHub からコメントを取れない（gh が使えない、消された、番号が違う）")
+    if not str(c.get("issue_url", "")).rstrip("/").endswith(f"/issues/{num}"):
+        return no("コメントが、URL の PR のものでない")
+    user = c.get("user") or {}
+    if str(user.get("login", "")).lower() != by.lower():
+        return no(f"コメントを書いた人（{user.get('login')}）が by と違う")
+    if user.get("type") != "User" or c.get("performed_via_github_app"):
+        return no("コメントが Bot か GitHub App から書かれている")
+    checked.append("書いた人が by と同じで、type が User、GitHub App を通していない")
+    body = (c.get("body") or "").replace("\r\n", "\n")
+    if (x.get("text") or "").replace("\r\n", "\n").strip() != body.strip():
+        return no("text が、コメントの本文全体と一致しない（一部だけを写さない）")
+    if any(sign in body for sign in BOT_SIGNS):
+        return no("コメントに、AI が書いた印（Generated with Claude Code など）がある")
+    checked.append("text がコメントの本文全体と一致する")
+    first, _, rest = body.strip().partition("\n")
+    lm = DECISION_LINE.match(first)
+    if not lm:
+        return no("コメントの1行目が「承認 H1 <head の sha 40文字>」か「却下 H1 <sha>」の形でない")
+    if DECISION_LIKE.search(rest):
+        return no("2行目より後にも承認・却下の行がある。1つのコメントには1つの答えだけを書く")
+    verb, qid, sha = lm.groups()
+    approved = verb == "承認"
+    if qid != x.get("decision"):
+        return no(f"コメントは {qid} への答えで、decision（{x.get('decision')}）と違う")
+    if approved is not x.get("approved"):
+        return no(f"コメントは「{verb}」で、approved（{x.get('approved')}）と違う")
+    checked.append(f"1行目が「{verb} {qid} <sha>」")
+    q = {h.get("id"): h for h in result.get("human_decisions", [])}.get(qid) or {}
+    if (x.get("question") or "").strip() != (q.get("question") or "").strip():
+        return no("question が、今回の問いの原文と違う（前の回や別の問いへの答え）")
+    if not SHA_FULL.fullmatch(sha.lower()):
+        return no(f"1行目の sha（{sha}）が40文字でない。PR の今の head の sha を40文字すべて書いてもらう")
+    if (x.get("head") or "").lower() != sha.lower():
+        return no("head が、コメントの1行目の sha と違う")
+    if not same_sha(sha, ctx["head"]):
+        return no(f"1行目の sha（{sha[:12]}…）が、GitHub の PR の今の head と違う（前の回の答え。rebase だけでも、今の head でもう一度答えてもらう）")
+    checked.append("1行目の sha が、GitHub の PR の今の head と40文字すべて同じ")
+    ct, at = parse_time(c.get("created_at")), parse_time(x.get("at"))
+    if not ct or not at or abs((ct - at).total_seconds()) > ANSWER_AT_SLACK:
+        return no(f"at（{x.get('at')}）が、GitHub の記録（{c.get('created_at')}）と合わない")
+    checked.append("at が GitHub の記録と合う")
+    if used is not None:
+        if cid in used:
+            return no("同じコメントを、ほかの問いへの答えにも使っている")
+        used.add(cid)
+    return {"ok": True, "approved": approved, "why": "", "checked": checked,
+            "limit": "その人のトークン（PAT や gh などの OAuth）を持つ道具の投稿と、その人の手の投稿は区別できない"}
+
+
+def verify_answers(result, ruler=None, pr=None, repo=None, fetch=None):
+    """すべての答えを確かめ、verification を書き直す。結果のファイルに書かれていた verification は信じない。
+    ruler・結果の round_basis と change.head_sha・--triage のファイル・手元の clone（repo）は使わない。
+    今の head と認める人は GitHub から取る。repo は呼び出しの形を変えないために受け取るだけ。"""
+    fetch = fetch or gh_fetch
+    target = pr or (result.get("change") or {}).get("pr")
+    ctx = None
+    used = set()
+    for x in result.get("human_answers") or []:
+        if isinstance(x, dict):
+            x.pop("verification", None)
+            try:
+                if ctx is None and (x.get("source") or {}).get("kind") == "github":
+                    pm = PR_REF.match(target or "")
+                    ctx = pr_context(*pm.groups(), fetch=fetch) if pm else {"error": "どの PR のレビューか分からない"}
+                x["verification"] = verify_answer(x, result, target, ctx or {}, fetch, used)
+            except Exception as e:  # 形の崩れた答えは check_human_answers が落とす。ここでは待つまま残す
+                x["verification"] = {"ok": False, "why": f"確かめる途中で失敗した（{type(e).__name__}）", "checked": []}
+    return result
+
+
 def check(result, ruler, triage=None):
     errs, warns = [], []
     for k in ["version", "change", "triage", "findings", "human_decisions", "rule_proposals", "not_reviewed"]:
@@ -1082,6 +1446,9 @@ def check(result, ruler, triage=None):
         errs.append(f"小さな改善が {nits} 件あり、上限 {ruler.get('nit_max')} を超えています")
     if triage and triage.get("human_paths_hit") and not any(h.get("reason_kind") == "human_required_path" for h in result["human_decisions"]):
         errs.append("人が見ると決めた場所に触れたのに、その理由で人に渡す項目がありません: " + ", ".join(triage["human_paths_hit"]))
+    errs += check_human_answers(result)
+    if triage and isinstance(triage.get("round"), int) and isinstance(result.get("round"), int) and result["round"] != triage["round"]:
+        errs.append(f"round（{result['round']}）が triage の round（{triage['round']}）と違います。triage の値を写してください")
     errs += check_course(result["triage"], triage)
     errs += check_coverage(result, ruler, triage)
     errs += check_previous(result, triage)
@@ -1181,7 +1548,7 @@ def check_no_finding_evidence(result, ruler):
         if not x.get("what") or not x.get("why_ok"):
             errs.append(f"suspicions[{i}] に what（何を疑ったか）と why_ok（なぜ問題ないか）を書いてください")
         errs += check_claim(x.get("proof"), f"suspicions[{i}].proof")
-    passing = not any(h.get("blocking") for h in result.get("human_decisions", []))
+    passing = not waiting(result)
     if passing and depth != "skip":
         if not result.get("key_fact"):
             errs.append("マージしてよい判定になります。key_fact（安全と言える決め手の事実を1つ。どの段まで確かめたか）を書いてください")
@@ -1320,7 +1687,7 @@ def check_coverage(result, ruler, triage):
             if c.get("file") in need and not isinstance(c.get("callers_seen"), int):
                 errs.append(f"coverage（{c['file']}）: 索引では呼び出し元が {need[c['file']]} か所あります。callers_seen（見た数）を書いてください")
     blocks = set(ruler.get("block_on", ["must_fix"]))
-    passing = not any(f.get("severity") in blocks for f in result.get("findings", [])) and not any(h.get("blocking") for h in result.get("human_decisions", []))
+    passing = not any(f.get("severity") in blocks for f in result.get("findings", [])) and not waiting(result)
     if passing and not result.get("pass_reasons"):
         errs.append("マージしてよい判定になります。pass_reasons（マージしてよい理由。何を確かめて、なぜ問題ないか）を1つ以上書いてください")
     return errs
@@ -1446,11 +1813,12 @@ def apply_learnings(result, learnings):
 
 
 def verdict_of(result, ruler):
-    """止める指摘があれば block。答えが出るまで待つ問い（blocking）があれば needs_human。添えるだけの問いは判定を変えない。"""
+    """止める指摘があれば block。答えが出るまで待つ問い（blocking）に、人が認めた答え（human_answers）がそろっていなければ needs_human。
+    添えるだけの問いは判定を変えない。"""
     block_on = set(ruler.get("block_on", ["must_fix"]))
     if any(f.get("severity") in block_on for f in result.get("findings", [])):
         return "block"
-    if any(h.get("blocking") for h in result.get("human_decisions", [])):
+    if waiting(result):
         return "needs_human"
     return "pass"
 
@@ -1463,7 +1831,11 @@ def cmd_validate(a):
         triage["index"] = load_json(a.index)
     elif a.index:
         triage = {"index": load_json(a.index)}
+    verify_answers(result, ruler, a.pr, a.repo)
     errs, warns = check(result, ruler, triage)
+    for x in result.get("human_answers") or []:
+        if isinstance(x, dict) and x.get("approved") is True and not (x.get("verification") or {}).get("ok"):
+            warns.append(f"人の答え（{x.get('decision')}）を確かめられないので、その問いは待つまま残します: {(x.get('verification') or {}).get('why')}")
     if a.repo:
         errs += check_lines(result, a.repo)
     for w in warns:
@@ -1483,6 +1855,10 @@ def cmd_validate(a):
         syms = triage["index"].get("symbols", [])
         result["release"] = {"ref": triage["index"].get("release_ref"), "how": triage["index"].get("release_how"),
                              "changed_total": len(syms), "changed_released": sum(1 for e in syms if e.get("released"))}
+    if triage and isinstance(triage.get("round"), int):
+        result["round"] = triage["round"]
+        if triage.get("round_basis"):
+            result["round_basis"] = triage["round_basis"]
     apply_learnings(result, ruler.get("learnings", []))
     result["verdict"] = verdict_of(result, ruler)
     Path(a.result).write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -1507,7 +1883,7 @@ def conclusion(result, reader):
     """結論の見出しと、その下の1行。読み手が今することを先に書く。"""
     v = result["verdict"]
     musts = [f for f in result["findings"] if f["severity"] == "must_fix"]
-    waits = [h for h in result["human_decisions"] if h.get("blocking")]
+    waits = waiting(result)
     asks = [h for h in result["human_decisions"] if not h.get("blocking")]
     head = {"block": "このままではマージできません", "needs_human": "人が決めるまでマージを待ちます", "pass": "マージしてよいです"}[v]
     if v == "pass" and result["triage"].get("depth") in ("skip", "light"):
@@ -1615,6 +1991,33 @@ def question_block(i, h, n, result):
     return out + [""]
 
 
+def answer_state(x):
+    if not x.get("approved"):
+        return "認めなかった"
+    v = x.get("verification") or {}
+    return "認めた（出どころを確かめた）" if v.get("ok") else f"認めたと書かれているが、確かめられない（{v.get('why') or '確かめていない'}）"
+
+
+def answer_source(x):
+    src = x.get("source") or {}
+    if src.get("kind") == "github":
+        return f"[PR のコメント]({src.get('url')})"
+    return f"Orca の item {src.get('item')}・event {src.get('event')}"
+
+
+def answers_block(result):
+    """人が決めたこと。どの問いに、誰が、いつ、何と答えたかを、出どころつきで見せる。"""
+    qs = {h.get("id"): h for h in result.get("human_decisions", [])}
+    ans = result.get("human_answers") or []
+    if not ans:
+        return []
+    out = [f"### 人が決めたこと（{len(ans)}件）", ""]
+    for x in ans:
+        q = qs.get(x.get("decision"), {}).get("question", x.get("decision"))
+        out.append(f"- {q} — {x.get('by')}: {answer_state(x)}（{x.get('at')}、{answer_source(x)}）。答え: 「{clip(x.get('text') or '')}」")
+    return out + [""]
+
+
 def coverage_block(result, n):
     cov = result.get("coverage") or []
     out = ["### 確かめた範囲", ""]
@@ -1666,7 +2069,7 @@ def render_human(result, reader=None):
     order = sorted(result["findings"], key=lambda f: list(SEV).index(f["severity"]))
     musts = [f for f in order if f["severity"] == "must_fix"]
     minors = [f for f in order if f["severity"] != "must_fix"]
-    waits = [h for h in result["human_decisions"] if h.get("blocking")]
+    waits = waiting(result)
     asks = [h for h in result["human_decisions"] if not h.get("blocking")]
     rules = result["rule_proposals"]
     hidden_minor = max(0, len(minors) - minor_max) if minor_max is not None else 0
@@ -1688,6 +2091,7 @@ def render_human(result, reader=None):
         out += [f"### 決めてほしいこと（{len(waits)}件。答えが出るまでマージを待ちます）", ""]
         for h in waits:
             i += 1; out += question_block(i, h, n, result)
+    out += answers_block(result)
     if result["verdict"] == "pass" and (result.get("pass_reasons") or result.get("key_fact")):
         out += ["### マージしてよい理由", ""] + pass_lines(result)
         out += [f"- {proof_text(x)}" for x in result.get("pass_reasons") or []] + [""]
@@ -1773,7 +2177,8 @@ def render_agent(result):
                    "check": f.get("proof"), "previous_id": f.get("previous_id")}
                   for f in result["findings"] if f["severity"] != "nit"],
         "wait_for_human": [{"id": h["id"], "question": h["question"], "agent_action": "wait_for_human"}
-                           for h in result["human_decisions"] if h.get("blocking")],
+                           for h in waiting(result)],
+        "human_answers": result.get("human_answers", []),
         "ask_human": [{"id": h["id"], "question": h["question"], "agent_action": "ask_without_waiting"}
                       for h in result["human_decisions"] if not h.get("blocking")],
         "rule_proposals": [r for r in result["rule_proposals"] if not r.get("policy")],
@@ -1836,7 +2241,7 @@ def pass_lines(result):
 def render_github(result, commentable=None):
     """PR には何人もが来るので、読み手は別のレビュー者に決めて書く。要約は短くし、中身は行コメントに置く。"""
     musts = [f for f in result["findings"] if f["severity"] == "must_fix"]
-    waits = [h for h in result["human_decisions"] if h.get("blocking")]
+    waits = waiting(result)
     asks = [h for h in result["human_decisions"] if not h.get("blocking")]
     comments, off = [], []
 
@@ -1910,6 +2315,11 @@ def render_github(result, commentable=None):
     s.append("")
     s += [f"- [ ] {f['title']}（{loc(result, f['file'], f['line'])}）" for f in musts]
     s += [f"- [ ] 決めてほしいこと: {h['question']}" for h in waits]
+    qs = {h.get("id"): h.get("question") for h in result["human_decisions"]}
+    done = answered(result)
+    s += [f"- [{'x' if x.get('decision') in done and x.get('approved') is True and (x.get('verification') or {}).get('ok') else ' '}] "
+          f"人の答え: {qs.get(x.get('decision'), x.get('decision'))} — {x.get('by')}: {answer_state(x)}（{answer_source(x)}）"
+          for x in result.get("human_answers") or []]
     cov = result.get("coverage") or []
     s.append(f"- 確かめた範囲: 変えた{len(cov)}ファイルすべて（詳しくは各行のコメント）")
     if result["verdict"] == "pass":
@@ -2115,6 +2525,7 @@ def main(argv=None):
     v = sub.add_parser("validate", help="結果を確かめ、判定を計算して書き込む")
     v.add_argument("result"); v.add_argument("--ruler"); v.add_argument("--triage", help="triage の出力の JSON")
     v.add_argument("--index", help="index の出力の JSON"); v.add_argument("--repo", help="指摘の file:line がレビューした版にあるかを確かめる repo")
+    v.add_argument("--pr", help="owner/name#12。人の答え（human_answers）の PR のコメントが、この PR のものかを確かめる")
     x = sub.add_parser("index", help="呼び出し元・試験・同じ名前の定義を集め、本番に出ているかを見る")
     x.add_argument("--repo", required=True); x.add_argument("--base", default="main"); x.add_argument("--head", default="HEAD"); x.add_argument("--ruler")
     pr_ = sub.add_parser("pr-rules", help="過去の PR のレビューコメントを集める（pr_rule_mining が true のとき）")

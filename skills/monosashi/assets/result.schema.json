@@ -60,6 +60,52 @@
       "type": "integer",
       "minimum": 1
     },
+    "round_basis": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "往復を数えたかの根拠。validate が triage から写す。前回の head と今の head の、base を除いた差分を比べる",
+      "properties": {
+        "counted": {
+          "type": "boolean",
+          "description": "false なら、前回と中身が同じなので往復に数えていない"
+        },
+        "how": {
+          "type": "string"
+        },
+        "previous_head": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "head": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previous_base": {
+          "type": "string"
+        },
+        "base": {
+          "type": "string"
+        },
+        "previous_patch_id": {
+          "type": "string"
+        },
+        "patch_id": {
+          "type": "string"
+        },
+        "fetched_previous": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
     "ruler": {
       "type": "object"
     },
@@ -319,6 +365,104 @@
           "blocking": {
             "type": "boolean",
             "description": "true: 答えが出るまでマージを待つ。false: 添えるだけの問いで、判定を変えない"
+          }
+        }
+      }
+    },
+    "human_answers": {
+      "type": "array",
+      "description": "答えを待つ問いへの、人の答え。人が書いた場所からそのまま写す。審査する側が作ってはいけない。validate が出どころを確かめた、認めた答えが待つ問いすべてにそろったときだけ、判定は needs_human から外れる",
+      "items": {
+        "type": "object",
+        "required": [
+          "decision",
+          "approved",
+          "by",
+          "at",
+          "text",
+          "head",
+          "question",
+          "source"
+        ],
+        "properties": {
+          "decision": {
+            "type": "string",
+            "pattern": "^H[0-9]+$",
+            "description": "答えた問い。コメントの1行目の番号と同じ"
+          },
+          "approved": {
+            "type": "boolean",
+            "description": "コメントの1行目が「承認」なら true、「却下」なら false"
+          },
+          "by": {
+            "type": "string",
+            "description": "決めた人の GitHub のアカウント。物差しの human_approvers にいる人だけ"
+          },
+          "at": {
+            "type": "string",
+            "description": "コメントの日時（ISO 8601、時差つき）。GitHub の記録と2分以内で合うこと"
+          },
+          "text": {
+            "type": "string",
+            "description": "コメントの本文全体。一部だけを写さない"
+          },
+          "source": {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "description": "答えの出どころ。PR の会話欄のコメントの URL（review と行コメントは使わない）。Orca の item と event も書けるが、判定は変えない",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "orca",
+                  "github"
+                ]
+              },
+              "item": {
+                "type": "string"
+              },
+              "event": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https://github\\.com/[\\w.-]+/[\\w.-]+/(pull|issues)/\\d+#issuecomment-\\d+$"
+              }
+            }
+          },
+          "head": {
+            "type": "string",
+            "description": "コメントの1行目の sha（40文字）。validate が GitHub から取った PR の今の head と40文字すべてを照らす",
+            "pattern": "^[0-9a-f]{40}$"
+          },
+          "question": {
+            "type": "string",
+            "description": "答えた問いの原文（human_decisions[].question をそのまま）"
+          },
+          "verification": {
+            "type": "object",
+            "description": "validate が出どころを取りに行って確かめた結果。validate が書き直すので、自分では書かない",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "why": {
+                "type": "string"
+              },
+              "checked": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "limit": {
+                "type": "string"
+              },
+              "approved": {
+                "type": "boolean"
+              }
+            }
           }
         }
       }

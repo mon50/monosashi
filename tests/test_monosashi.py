@@ -765,3 +765,571 @@ class Design(unittest.TestCase):
         sig = m.design_signals(t, "main", "pr")
         self.assertEqual([x["name"] for x in sig if x["kind"] == "new_state"], ["overrides"])
         self.assertEqual([x for x in sig if x["kind"] == "forwarding_layer"], [])
+
+
+SCRIPT = str(ROOT / "skills/monosashi/scripts/monosashi.py")
+
+
+def sh(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def new_repo():
+    repo = Path(tempfile.mkdtemp())
+    sh(repo, "init", "-q", "-b", "main")
+    sh(repo, "config", "user.email", "t@example.com"); sh(repo, "config", "user.name", "t")
+    return repo
+
+
+def commit_on(repo, ref, files, msg="c"):
+    """ref から枝を作り、files を書いて commit する。commit の番号を返す。"""
+    sh(repo, "checkout", "-q", "--detach", ref)
+    for name, text in files.items():
+        (repo / name).write_text(text, encoding="utf-8")
+    sh(repo, "add", "-A"); sh(repo, "commit", "-qm", msg)
+    return sh(repo, "rev-parse", "HEAD")
+
+
+BODY = "".join(f"line{i}\n" for i in range(1, 21))
+
+
+class RebaseRound(unittest.TestCase):
+    """中身が同じ rebase を、往復の1回に数えない（dot-documents #10・#13 で上限を超えて止まった）。
+    中身が少しでも違えば（行の位置、空白、字下げ、末尾の改行）数える。確かめられなければ数える。"""
+
+    def setUp(self):
+        self.repo = new_repo()
+        self.base0 = self._init()
+
+    def _init(self):
+        (self.repo / "README.md").write_text("# 題\n\n一覧:\n- a\n", encoding="utf-8")
+        (self.repo / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+        (self.repo / "body.txt").write_text(BODY, encoding="utf-8")
+        (self.repo / "far.txt").write_text("far\n", encoding="utf-8")
+        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "init")
+        return sh(self.repo, "rev-parse", "HEAD")
+
+    def basis(self, prev, cur, base="main"):
+        return m.round_basis(str(self.repo), base, prev, cur)
+
+    def test_rebase_over_distant_change_is_not_counted(self):
+        old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
+        main2 = commit_on(self.repo, self.base0, {"far.txt": "far moved\n"})
+        sh(self.repo, "branch", "-f", "main", main2)
+        new = commit_on(self.repo, main2, {"app.py": "def f():\n    return 2\n"})
+        b = self.basis(old, new)
+        self.assertFalse(b["counted"], b)
+        self.assertEqual((b["previous_head"], b["head"]), (old, new))
+        self.assertEqual(b["previous_patch_id"], b["patch_id"])
+        self.assertNotEqual(b["previous_base"], b["base"])
+
+    def test_base_change_near_pr_lines_is_counted(self):
+        # README の衝突を直した rebase。base が PR の行の3行以内を変えたので、安全な側に倒して数える
+        old = commit_on(self.repo, self.base0, {"README.md": "# 題\n\n一覧:\n- a\n- feat\n"})
+        main2 = commit_on(self.repo, self.base0, {"README.md": "# 題\n\n一覧:\n- a\n- main\n"})
+        sh(self.repo, "branch", "-f", "main", main2)
+        new = commit_on(self.repo, main2, {"README.md": "# 題\n\n一覧:\n- a\n- main\n- feat\n"})
+        self.assertTrue(self.basis(old, new)["counted"])
+
+    def test_moved_line_is_counted(self):
+        old = commit_on(self.repo, self.base0, {"body.txt": "NEW\n" + BODY})
+        new = commit_on(self.repo, self.base0, {"body.txt": BODY + "NEW\n"})
+        self.assertTrue(self.basis(old, new)["counted"])
+        mid = BODY.replace("line10\n", "line10\nNEW\n")
+        old2 = commit_on(self.repo, self.base0, {"body.txt": mid})
+        new2 = commit_on(self.repo, self.base0, {"body.txt": BODY.replace("line15\n", "line15\nNEW\n")})
+        self.assertTrue(self.basis(old2, new2)["counted"])
+
+    def test_whitespace_changes_are_counted(self):
+        pairs = [
+            ("def f():\n    return 2\n", "def f():\n  return 2\n"),          # 字下げだけ
+            ("def f():\n    return 'a b'\n", "def f():\n    return 'a  b'\n"),  # 文字列の中の空白
+            ("def f():\n    return 2\n", "def f():\n    return 2"),            # 末尾の改行
+        ]
+        for a, b in pairs:
+            old = commit_on(self.repo, self.base0, {"app.py": a})
+            new = commit_on(self.repo, self.base0, {"app.py": b})
+            self.assertTrue(self.basis(old, new)["counted"], (a, b))
+
+    def test_patch_id_failure_is_counted(self):
+        old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
+        new = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"}, msg="同じ中身の別の commit")
+        real = m.subprocess.run
+
+        def broken(cmd, *a, **kw):
+            if "patch-id" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "", "boom")
+            return real(cmd, *a, **kw)
+        m.subprocess.run = broken
+        try:
+            b = self.basis(old, new)
+        finally:
+            m.subprocess.run = real
+        self.assertNotEqual(old, new)
+        self.assertTrue(b["counted"])
+        self.assertIsNone(b["patch_id"])
+        self.assertIn("patch-id", b["note"])
+
+    def test_both_empty_is_counted(self):
+        # 前も今も差分が空のときは、base の指し先が疑わしいので数える（安全な側）
+        main2 = commit_on(self.repo, self.base0, {"far.txt": "x\n"})
+        sh(self.repo, "branch", "-f", "main", main2)
+        b = self.basis(self.base0, main2)
+        self.assertTrue(b["counted"])
+        self.assertIn("空", b["note"])
+
+    def test_tampered_local_origin_is_counted(self):
+        # Bot が手元の origin/main を今の head に向けると、前も今も差分が空になる。数える
+        old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
+        new = commit_on(self.repo, old, {"app.py": "def f():\n    return 2\n", "far.txt": "added\n"})
+        sh(self.repo, "update-ref", "refs/remotes/origin/main", new)
+        self.assertTrue(self.basis(old, new, base="origin/main")["counted"])
+
+    def test_github_base_sha_is_used(self):
+        self.assertEqual(m.pr_base_sha("mon50/x#10", lambda p: {"base": {"sha": "a" * 40}} if p == "repos/mon50/x/pulls/10" else None), "a" * 40)
+        self.assertIsNone(m.pr_base_sha("mon50/x#10", lambda p: None))
+        self.assertIsNone(m.pr_base_sha(None, lambda p: {"base": {"sha": "a" * 40}}))
+
+    def test_git_replace_is_counted(self):
+        old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
+        new = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n", "far.txt": "added\n"})
+        self.assertTrue(self.basis(old, new)["counted"])
+        sh(self.repo, "replace", new, old)  # new を old に見せかける
+        b = self.basis(old, new)
+        self.assertTrue(b["counted"])
+        self.assertIn("refs/replace/", b["note"])
+        # 置き換えを使わずに比べているので、差し替えた中身が見えない
+        self.assertNotEqual(m.git(str(self.repo), "rev-parse", f"{new}^{{tree}}").strip(),
+                            m.git(str(self.repo), "rev-parse", f"{old}^{{tree}}").strip())
+
+    def test_grafts_are_counted(self):
+        old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
+        main2 = commit_on(self.repo, self.base0, {"far.txt": "far moved\n"})
+        sh(self.repo, "branch", "-f", "main", main2)
+        new = commit_on(self.repo, main2, {"app.py": "def f():\n    return 2\n"})
+        self.assertFalse(self.basis(old, new)["counted"])
+        (self.repo / ".git" / "info").mkdir(exist_ok=True)
+        (self.repo / ".git" / "info" / "grafts").write_text(f"{new} {main2}\n", encoding="utf-8")
+        b = self.basis(old, new)
+        self.assertTrue(b["counted"])
+        self.assertIn("info/grafts", b["note"])
+
+    def test_same_head_is_not_counted(self):
+        old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
+        self.assertFalse(self.basis(old, old)["counted"])
+
+    def test_unknown_previous_head_is_counted(self):
+        b = self.basis("0" * 40, "HEAD")
+        self.assertTrue(b["counted"])
+        self.assertIn("比べられない", b["note"])
+
+    def test_symbolic_previous_head_is_counted(self):
+        self.assertTrue(self.basis("HEAD", "HEAD")["counted"])
+
+    def triage(self, prev_round, prev_head):
+        p = self.repo.parent / f"prev-{self.repo.name}.json"
+        p.write_text(json.dumps({"round": prev_round, "head": prev_head, "findings": []}))
+        out = subprocess.run([sys.executable, SCRIPT, "triage", "--repo", str(self.repo), "--base", "main", "--previous", str(p)],
+                             capture_output=True, text=True, env=dict(os.environ, MONOSASHI_HOME=tempfile.mkdtemp()))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def test_triage_round_and_validate_copies_basis(self):
+        # --pr が無いと GitHub の base.sha を取れないので、比べずに1往復に数える
+        old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
+        main2 = commit_on(self.repo, self.base0, {"far.txt": "far moved\n"})
+        sh(self.repo, "branch", "-f", "main", main2)
+        commit_on(self.repo, main2, {"app.py": "def f():\n    return 2\n"})
+        t = self.triage(2, old)
+        self.assertEqual(t["round"], 3)
+        self.assertTrue(t["round_basis"]["counted"])
+        self.assertIn("base.sha", t["round_basis"]["note"])
+        tp = self.repo.parent / f"tri-{self.repo.name}.json"; tp.write_text(json.dumps(t, ensure_ascii=False))
+        cov = [{"file": "app.py", "checked": "全部読んだ", "result": "ok", "note": "確かめ済み"}]
+        r = result(overview="目的に合っている", previous={"resolved": [], "carried_over": [], "systemic": []}, round=3,
+                   triage={"depth": t["suggested_depth"], "reason": "小さい"}, coverage=cov)
+        rp = self.repo.parent / f"res-{self.repo.name}.json"; rp.write_text(json.dumps(r, ensure_ascii=False))
+        out = subprocess.run([sys.executable, SCRIPT, "validate", str(rp), "--triage", str(tp)], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        saved = json.loads(rp.read_text(encoding="utf-8"))
+        self.assertEqual(saved["round"], 3)
+        self.assertTrue(saved["round_basis"]["counted"])
+
+    def test_decide_round_uses_github_base_only(self):
+        old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
+        main2 = commit_on(self.repo, self.base0, {"far.txt": "far moved\n"})
+        new = commit_on(self.repo, main2, {"app.py": "def f():\n    return 2\n"})
+        gh = lambda sha: (lambda p: {"base": {"sha": sha}} if p == "repos/mon50/x/pulls/10" else None)
+        b = m.decide_round(str(self.repo), "mon50/x#10", old, new, gh(main2))
+        self.assertFalse(b["counted"], b)
+        self.assertEqual(b["base_from"], "GitHub の PR の base.sha")
+        # 中身を足した push。手元の main を今の head に向けても、GitHub の base.sha で比べるので数える
+        added = commit_on(self.repo, main2, {"app.py": "def f():\n    return 2\n", "far.txt": "far moved\nadded\n"})
+        sh(self.repo, "branch", "-f", "main", added)
+        self.assertTrue(m.decide_round(str(self.repo), "mon50/x#10", old, added, gh(main2))["counted"])
+        # base.sha が取れないとき（--pr が無い、gh が失敗）は、手元の main を見ずに数える
+        for pr, fetch in [(None, gh(main2)), ("mon50/x#10", lambda p: None)]:
+            b = m.decide_round(str(self.repo), pr, old, new, fetch)
+            self.assertTrue(b["counted"]); self.assertIn("base.sha を取れない", b["note"])
+
+    def test_shallow_clone_is_counted(self):
+        old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
+        main2 = commit_on(self.repo, self.base0, {"far.txt": "far moved\n"})
+        sh(self.repo, "branch", "-f", "main", main2)
+        new = commit_on(self.repo, main2, {"app.py": "def f():\n    return 2\n"})
+        self.assertFalse(self.basis(old, new)["counted"])
+        (self.repo / ".git" / "shallow").write_text(main2 + "\n", encoding="utf-8")
+        b = self.basis(old, new)
+        self.assertTrue(b["counted"])
+        self.assertIn("浅い clone", b["note"])
+
+    def test_round_must_match_triage(self):
+        errs, _ = m.check(result(round=3), DEFAULT, {"round": 2})
+        self.assertTrue(any("triage の round" in e for e in errs))
+
+
+Q = "workflow の変更を入れてよいか"
+Q2 = "往復を続けてよいか"
+PR = "mon50/x#10"
+URL = "https://github.com/mon50/x/pull/10#issuecomment-555"
+URL2 = "https://github.com/mon50/x/pull/10#issuecomment-556"
+
+
+def wait_q(i="H1", kind="human_required_path", q=Q):
+    return {"id": i, "question": q, "answer_form": "yes_no", "reason_kind": kind,
+            "reason": "人が見ると決めた場所", "blocking": True, "material": [".github/workflows/ci.yml:3"]}
+
+
+class HumanAnswers(unittest.TestCase):
+    """待つ問いに人が「承認 H1 <sha>」のコメントで答えたら、本文ごと結果に写し、validate が GitHub から取りに行って確かめる。"""
+
+    def setUp(self):
+        self.repo = new_repo()
+        (self.repo / "src").mkdir()
+        for n in ("a.ts", "b.ts"):
+            (self.repo / "src" / n).write_text("x\n" * 10, encoding="utf-8")
+        (self.repo / "far.txt").write_text("far\n", encoding="utf-8")
+        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "base")
+        self.base0 = sh(self.repo, "rev-parse", "HEAD")
+        self.head = commit_on(self.repo, self.base0, {"src/a.ts": "x\n" * 9 + "y\n"}, "feat")
+        self.pr_head, self.pr_base, self.default_branch = self.head, "main", "main"
+        self.approvers_cfg = {"human_approvers": ["mon50"]}
+        self.comments = {"555": self.comment(f"承認 H1 {self.head}\nworkflow の変更はこれでよいです"),
+                         "556": self.comment(f"承認 H2 {self.head}\n続けてよいです")}
+        self.calls = []
+
+    def comment(self, body, login="mon50", typ="User", app=None, at="2026-12-09T01:12:30Z"):
+        return {"user": {"login": login, "type": typ}, "performed_via_github_app": app, "body": body,
+                "created_at": at, "issue_url": "https://api.github.com/repos/mon50/x/issues/10"}
+
+    def fetch(self, path):
+        self.calls.append(path)
+        if path == "repos/mon50/x/pulls/10":
+            return {"base": {"ref": self.pr_base}, "head": {"sha": self.pr_head}}
+        if path == "repos/mon50/x":
+            return {"default_branch": self.default_branch}
+        if path == f"repos/mon50/x/contents/.monosashi/config.json?ref={self.default_branch}":
+            if self.approvers_cfg is None:
+                return None
+            raw = json.dumps(self.approvers_cfg).encode("utf-8")
+            return {"content": __import__("base64").b64encode(raw).decode("ascii")}
+        cid = path.rsplit("/", 1)[-1]
+        if path.startswith("repos/mon50/x/issues/comments/") and cid in self.comments:
+            return self.comments[cid]
+        return None
+
+    def answer(self, i="H1", cid="555", **kw):
+        c = self.comments[cid]
+        a = {"decision": i, "approved": True, "by": "mon50", "at": "2026-12-09T10:12:00+09:00", "text": c["body"],
+             "head": self.head, "question": Q if i == "H1" else Q2,
+             "source": {"kind": "github", "url": f"https://github.com/mon50/x/pull/10#issuecomment-{cid}"}}
+        a.update(kw)
+        return a
+
+    def res(self, answers, qs=None):
+        r = result(human_decisions=qs or [wait_q()], human_answers=answers)
+        r["change"]["head_sha"] = self.head
+        return r
+
+    def run_v(self, r, pr=PR, ruler=DEFAULT):
+        m.verify_answers(r, ruler, pr, str(self.repo), self.fetch)
+        return m.check(r, ruler)[0], m.verdict_of(r, ruler)
+
+    def why(self, r, i=0):
+        return r["human_answers"][i]["verification"]["why"]
+
+    def test_without_answers_is_unchanged(self):
+        r = result(human_decisions=[wait_q()])
+        self.assertEqual(m.check(r, DEFAULT)[0], [])
+        self.assertEqual(m.verdict_of(r, DEFAULT), "needs_human")
+
+    def test_verified_approval_allows_pass(self):
+        r = self.res([self.answer()])
+        self.assertEqual(self.run_v(r), ([], "pass"))
+        v = r["human_answers"][0]["verification"]
+        self.assertTrue(v["ok"]); self.assertTrue(v["approved"])
+
+    def test_preset_verification_is_not_trusted(self):
+        self.approvers_cfg = None
+        r = self.res([self.answer(verification={"ok": True, "approved": True})])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+
+    def test_negation_partial_text_keeps_waiting(self):
+        self.comments["555"] = self.comment("よいですか？と聞かれたら、まだよくないです。直してください")
+        r = self.res([self.answer(text="よいです")])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("本文全体", self.why(r))
+        r = self.res([self.answer()])  # 本文全体を写しても、1行目が承認の形でない
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("1行目", self.why(r))
+
+    def test_one_char_text_keeps_waiting(self):
+        r = self.res([self.answer(text="め")])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+
+    def test_answer_to_other_question_keeps_waiting(self):
+        r = self.res([self.answer("H1", cid="556")], [wait_q("H1"), wait_q("H2", "not_converging", Q2)])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("H2 への答え", self.why(r))
+
+    def test_rejection_line(self):
+        self.comments["555"] = self.comment(f"却下 H1 {self.head}\nまだです")
+        r = self.res([self.answer()])  # Bot が approved: true と書いても、1行目は却下
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("却下", self.why(r))
+        r = self.res([self.answer(approved=False)])
+        self.assertEqual(self.run_v(r), ([], "needs_human"))
+        self.assertTrue(r["human_answers"][0]["verification"]["ok"])
+        g = m.render_github(dict(r, verdict="needs_human"))["summary"]
+        self.assertIn("- [ ] 人の答え", g)
+        self.assertNotIn("- [x]", g)
+
+    def test_one_comment_for_two_questions(self):
+        qs = [wait_q("H1"), wait_q("H2", "not_converging", Q2)]
+        errs, v = self.run_v(self.res([self.answer("H1"), self.answer("H2", question=Q2)], qs))
+        self.assertTrue(any("同じコメント" in e for e in errs), errs)
+        # URL の書き方を変えて同じコメントを指しても、2つ目は使えない
+        a2 = self.answer("H2", question=Q2, source={"kind": "github", "url": "https://github.com/mon50/x/issues/10#issuecomment-555"})
+        r = self.res([self.answer("H1"), a2], qs)
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+
+    def test_every_waiting_question_needs_an_answer(self):
+        qs = [wait_q("H1"), wait_q("H2", "not_converging", Q2)]
+        r = self.res([self.answer("H1")], qs)
+        self.assertEqual(self.run_v(r), ([], "needs_human"))
+        r = self.res([self.answer("H1"), self.answer("H2", cid="556")], qs)
+        self.assertEqual(self.run_v(r), ([], "pass"))
+
+    def test_commit_dated_before_comment_but_pushed_after(self):
+        # 手元で commit（日時は承認より前）→ 人が前の head に承認 → push。新しい head への答えにはならない
+        old = self.head
+        subprocess.run(["git", "-C", str(self.repo), "checkout", "-q", "--detach", old], check=True)
+        (self.repo / "src/b.ts").write_text("z\n" * 10, encoding="utf-8")
+        sh(self.repo, "add", ".")
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "workflow again"], check=True,
+                       env=dict(os.environ, GIT_COMMITTER_DATE="2026-12-09T00:00:00Z", GIT_AUTHOR_DATE="2026-12-09T00:00:00Z"))
+        self.pr_head = sh(self.repo, "rev-parse", "HEAD")
+        r = self.res([self.answer()])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("今の head と違う", self.why(r))
+
+    def test_same_content_rebase_does_not_keep_approval(self):
+        # 中身が同じ rebase でも、前の head への承認は引き継がない。今の head でもう一度答えてもらう
+        main2 = commit_on(self.repo, self.base0, {"far.txt": "far moved\n"})
+        sh(self.repo, "branch", "-f", "main", main2)
+        self.pr_head = commit_on(self.repo, main2, {"src/a.ts": "x\n" * 9 + "y\n"}, "feat rebased")
+        r = self.res([self.answer()])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("今の head と違う", self.why(r))
+
+    def changed_push(self):
+        """中身を変えた push。前の head（self.head）への承認は、この head に使えてはいけない。"""
+        main2 = commit_on(self.repo, self.base0, {"far.txt": "far moved\n"})
+        sh(self.repo, "branch", "-f", "main", main2)
+        self.pr_head = commit_on(self.repo, main2, {"src/a.ts": "x\n" * 9 + "evil\n"}, "feat changed")
+        return main2
+
+    def test_tampered_origin_ref_does_not_carry_approval(self):
+        # 4回目のレビューの攻撃1: 前の head の上に中身を変えた commit を積み、Bot が clone の origin/main を新しい head に向ける。
+        # すると前の head も今の head も「base を除いた差分」が空になり、中身が同じに見える
+        self.pr_head = commit_on(self.repo, self.head, {"src/b.ts": "evil\n"}, "feat changed")
+        sh(self.repo, "update-ref", "refs/remotes/origin/main", self.pr_head)
+        r = self.res([self.answer()])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("今の head と違う", self.why(r))
+
+    def test_git_replace_does_not_carry_approval(self):
+        # 4回目のレビューの攻撃2: Bot が git replace で、新しい head を前の head に見せかける
+        self.changed_push()
+        sh(self.repo, "replace", self.pr_head, self.head)
+        self.assertEqual(sh(self.repo, "rev-parse", f"{self.pr_head}^{{tree}}"), sh(self.repo, "rev-parse", f"{self.head}^{{tree}}"))
+        r = self.res([self.answer()])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("今の head と違う", self.why(r))
+
+    def test_validate_does_not_read_the_clone(self):
+        # 承認の確かめは手元の clone を使わない。--repo が壊れていても、今の head への承認は通り、前の head への承認は通らない
+        r = self.res([self.answer()])
+        m.verify_answers(r, DEFAULT, PR, "/nonexistent/clone", self.fetch)
+        self.assertTrue(r["human_answers"][0]["verification"]["ok"], self.why(r))
+
+    def test_forged_round_basis_and_head_sha_are_ignored(self):
+        old = self.head
+        self.pr_head = commit_on(self.repo, old, {"src/b.ts": "changed\n"}, "content changed")
+        r = self.res([self.answer()])
+        r["round_basis"] = {"counted": False, "previous_head": old}
+        r["change"]["head_sha"] = old
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("今の head と違う", self.why(r))
+
+    def test_forged_triage_file_is_ignored(self):
+        old = self.head
+        self.pr_head = commit_on(self.repo, old, {"src/b.ts": "changed\n"}, "content changed")
+        d = Path(tempfile.mkdtemp())
+        r = self.res([self.answer()]); r["change"]["head_sha"] = old
+        p = d / "r.json"; p.write_text(json.dumps(r, ensure_ascii=False))
+        tp = d / "t.json"; tp.write_text(json.dumps({"round_basis": {"counted": False, "previous_head": old}}))
+        real = m.gh_fetch
+        m.gh_fetch = self.fetch
+        try:
+            from io import StringIO
+            from contextlib import redirect_stdout, redirect_stderr
+            out, err = StringIO(), StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                m.main(["validate", str(p), "--triage", str(tp), "--repo", str(self.repo), "--pr", PR])
+        finally:
+            m.gh_fetch = real
+        self.assertEqual(json.loads(out.getvalue())["verdict"], "needs_human", err.getvalue())
+        saved = json.loads(p.read_text(encoding="utf-8"))
+        self.assertIn("今の head と違う", saved["human_answers"][0]["verification"]["why"])
+
+    def test_base_repointed_keeps_waiting(self):
+        self.pr_base = "approvers-hack"
+        r = self.res([self.answer()])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("default_branch", self.why(r))
+        self.assertFalse(any("ref=approvers-hack" in c for c in self.calls))
+
+    def test_short_sha_keeps_waiting(self):
+        for n in (7, 12, 39):
+            self.comments["555"] = self.comment(f"承認 H1 {self.head[:n]}")
+            r = self.res([self.answer(head=self.head[:n])])
+            self.assertEqual(self.run_v(r)[1], "needs_human")
+            self.assertIn("40文字でない", self.why(r))
+
+    def test_second_decision_line_keeps_waiting(self):
+        self.comments["555"] = self.comment(f"承認 H1 {self.head}\n却下 H1 {self.head}")
+        r = self.res([self.answer()])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("2行目より後", self.why(r))
+
+    def test_previous_round_question_keeps_waiting(self):
+        r = self.res([self.answer(question="前の回の別の問い")])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        self.assertIn("前の回", self.why(r))
+
+    def test_review_and_line_comment_sources_fail(self):
+        for url in ["https://github.com/mon50/x/pull/10#pullrequestreview-777",
+                    "https://github.com/mon50/x/pull/10#discussion_r888"]:
+            errs, v = self.run_v(self.res([self.answer(source={"kind": "github", "url": url})]))
+            self.assertTrue(any("review" in e for e in errs), (url, errs))
+            self.assertEqual(v, "needs_human")
+        self.assertFalse(any("reviews" in c or "pulls/comments" in c for c in self.calls))
+
+    def test_unverifiable_cases_keep_waiting(self):
+        cases = {
+            "human_approvers にいない": dict(by="Sota"),
+            "このレビューの PR": dict(source={"kind": "github", "url": "https://github.com/mon50/other/pull/3#issuecomment-555"}),
+            "Orca": dict(source={"kind": "orca", "item": "item_12", "event": "34"}),
+            "GitHub の記録": dict(at="2001-01-01T00:00:00+00:00"),
+            "1行目の sha と違う": dict(head="1234567"),
+        }
+        for want, kw in cases.items():
+            r = self.res([self.answer(**kw)])
+            errs, v = self.run_v(r)
+            self.assertEqual(errs, [], (want, errs))
+            self.assertEqual(v, "needs_human", want)
+            self.assertIn(want, self.why(r), want)
+        r = self.res([self.answer()])
+        self.assertEqual(self.run_v(r, pr=None)[1], "needs_human")
+
+    def test_approvers_only_from_base_config(self):
+        # ruler（--ruler）や利用者の設定に書いても効かない。base の .monosashi/config.json だけ
+        self.approvers_cfg = None
+        r = self.res([self.answer()])
+        self.assertEqual(self.run_v(r, ruler=dict(DEFAULT, human_approvers=["mon50"]))[1], "needs_human")
+        self.assertIn(".monosashi/config.json", self.why(r))
+        self.approvers_cfg = {"human_approvers": ["someone"]}
+        r = self.res([self.answer()])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+        mr = m.merge_ruler(DEFAULT, {"human_approvers": ["claude-bot"]}, {"human_approvers": ["mon50"]}, {"human_approvers": ["mon50", "claude-bot"]})
+        self.assertEqual(mr["human_approvers"], ["mon50"])
+        self.assertEqual([x["key"] for x in mr["ignored"]], ["human_approvers", "human_approvers"])
+
+    def test_bot_authors_keep_waiting(self):
+        for login, typ, app in [("Claude Code", "User", None), ("github-actions[bot]", "Bot", None),
+                                ("Copilot", "Bot", None), ("claude-bot", "User", None), ("monosashi-bot", "User", None),
+                                ("mon50", "Bot", None), ("mon50", "User", {"slug": "some-app"})]:
+            self.comments["555"] = self.comment(f"承認 H1 {self.head}", login, typ, app)
+            r = self.res([self.answer()])
+            self.assertEqual(self.run_v(r)[1], "needs_human", login)
+        for name in ["Claude Code", "github-actions", "Copilot", "claude-bot", "monosashi-bot"]:
+            r = self.res([self.answer(by=name)])
+            self.assertEqual(self.run_v(r)[1], "needs_human", name)
+
+    def test_ai_signature_keeps_waiting(self):
+        self.comments["555"] = self.comment(f"承認 H1 {self.head}\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")
+        r = self.res([self.answer()])
+        self.assertEqual(self.run_v(r)[1], "needs_human")
+
+    def test_bad_answers_fail(self):
+        cases = {
+            "source": self.answer(source={}),
+            "source.event": self.answer(source={"kind": "orca", "item": "item_12", "event": ""}),
+            "対応しません": self.answer("H9", question=Q),
+            "text": self.answer(text=""),
+            "head": self.answer(head=""),
+            "question": self.answer(question=""),
+            "at": self.answer(at="きのう"),
+            "approved": self.answer(approved="yes"),
+            "kind": self.answer(source={"kind": "slack", "url": "x"}),
+        }
+        for want, a in cases.items():
+            errs, _ = self.run_v(self.res([a]))
+            self.assertTrue(any(want in e for e in errs), (want, errs))
+
+    def test_answer_to_advisory_question_fails(self):
+        q = dict(wait_q(), blocking=False, reason_kind="scope_decision")
+        errs, _ = self.run_v(self.res([self.answer()], [q]))
+        self.assertTrue(any("対応しません" in e for e in errs))
+
+    def test_duplicate_answer_fails(self):
+        errs, _ = self.run_v(self.res([self.answer(), self.answer(cid="556")]))
+        self.assertTrue(any("2つ" in e for e in errs))
+
+    def test_render(self):
+        r = self.res([self.answer()])
+        self.run_v(r)
+        r["verdict"] = m.verdict_of(r, DEFAULT)
+        h = m.render_human(r)
+        self.assertIn("人が決めたこと", h)
+        self.assertIn("出どころを確かめた", h)
+        self.assertNotIn("決めてほしいこと", h)
+        self.assertIn("- [x] 人の答え", m.render_github(r)["summary"])
+        self.assertEqual(m.render_agent(r)["wait_for_human"], [])
+
+    def test_validate_cli_without_pr_keeps_waiting(self):
+        d = Path(tempfile.mkdtemp())
+        r = self.res([self.answer(verification={"ok": True})])
+        p = d / "r.json"; p.write_text(json.dumps(r, ensure_ascii=False))
+        out = subprocess.run([sys.executable, SCRIPT, "validate", str(p), "--repo", str(self.repo)], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout)["verdict"], "needs_human")
+        self.assertIn("確かめられない", out.stderr)
+
+    def test_validate_cli_rejects_answer_without_source(self):
+        d = Path(tempfile.mkdtemp())
+        p = d / "r.json"; p.write_text(json.dumps(self.res([self.answer(source={"kind": "orca"})]), ensure_ascii=False))
+        out = subprocess.run([sys.executable, SCRIPT, "validate", str(p)], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("source.item", out.stderr)

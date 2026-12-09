@@ -35,6 +35,8 @@
 | `not_reviewed` | 判定に響く順に、見ていないこと | 人が「AI が見たはず」と思い込まないため |
 | `overview` | 2回目以降は必ず。PR 全体が目的にまだ合っているか、直し方が場当たりでないかを1〜3行 | 範囲を前回からの差分に絞っても、全体を見る目を落とさないため |
 | `previous` | 2回目以降は必ず。前回の指摘を `resolved`（直った）か `carried_over`（残っている）に、前回の同じ原因の場所を `systemic` に `{finding, loc, status: fixed か remaining}` で書く | 言われた所だけを直して、同じ原因のほかの場所が残るのを見落とさないため |
+| `round` / `round_basis` | `round` は triage の値を写す。`round_basis`（往復に数えたかの根拠）は `validate --triage` が写すので、自分では書かない | rebase で中身が変わらないのに往復が増え、上限で止まるのを防ぎ、その判断を後から確かめられるようにするため（2026-12-09） |
+| `human_answers` | 答えを待つ問いに人が答えたときだけ。`{decision, approved, by, at, text, source}`。下の「人の答えの写し方」に従う | 人が「よい」と答えた問いで、マージを止め続けないため（2026-12-09） |
 
 人が読む欄は短く書く（題は30字、症状・原因は200字、根拠の文は150字、動かしたものは100字、全体の形は200字など。上限は `validate` が確かめる）。commit のハッシュは書かない。何が変わったかで書く。
 
@@ -134,4 +136,37 @@
                 "why_ok": "期限の値と比べ方が前後で同じで、消した定数を使う所も残っていない" },
   "pass_reasons": [{ "claim": "消した定数を使う所が残っていない", "loc": ["src/booking/cancel.ts:3"], "level": 2 }]
 }
+```
+
+## 人の答えの写し方
+
+答えを待つ問い（`blocking: true`）には、人が PR の会話欄に、1行目が `承認 H1 <head の sha 40文字>`（認めないなら `却下 H1 <sha>`）のコメントで答える（README の「人が決めたことの書き方」）。そのコメントを `human_answers` に1問1件で写す。`validate --pr owner/name#12 --repo <repo>` がコメントを GitHub から取りに行って確かめ、待つ問いすべてに確かめた `承認` がそろったときだけ、判定を「人が決めるまで待つ」から外す。
+
+- **人が書いたコメントから、本文全体をそのまま写す。** 答えを作らない。要約しない。一部だけを写さない。会話の流れから「認めたはず」と読み取らない。審査する側が答えを作れると、人が決める線が消えるため
+- `decision`・`approved`・`head`: コメントの1行目の問いの番号、`承認` なら true・`却下` なら false、sha。`validate` は1行目からだけ読み、ここに書いた値と違えば確かめられないとする
+- `question`: 答えた問いの原文（`human_decisions[].question`）
+- `by` と `at`: コメントを書いた人の GitHub のアカウントと、コメントの日時（時差つきの ISO 8601）
+- `text`: コメントの本文全体
+- `source`: `{"kind": "github", "url": "<この PR の会話欄のコメントの URL（#issuecomment-…）>"}`。review と行コメントは出どころにしない。1つのコメントは1つの答えにだけ使う。Orca の `{"kind": "orca", "item", "event"}` も書けるが、`validate` から取りに行けないので、その問いは待つまま残る
+- `verification` は `validate` が書き直す。自分では書かない
+
+`validate` が確かめること（どれか1つでも外れたら、その問いは待つまま。形が崩れていれば落とす）:
+
+1. URL が、このレビューの PR の会話欄のコメントで、GitHub から取れる
+2. PR の base が repo の default_branch で、`by` が default_branch の `.monosashi/config.json` の `human_approvers` にいる（GitHub から読む。`--ruler` や利用者の設定は使わない）
+3. コメントを書いた人が `by` と同じで、`type` が `User`、GitHub App を通していない
+4. `text` がコメントの本文全体と一致し、AI が書いた印（`Generated with [Claude Code]` など）が無い
+5. 1行目が `承認|却下 H<番号> <sha 40文字>` の形で、2行目より後に承認・却下の行が無く、番号・認めたかが `decision`・`approved` と同じ、問いの原文が今回の問いと同じ
+6. 1行目の sha が、GitHub の PR の今の head と40文字すべて同じ（前の head への承認は、中身が同じ rebase でも引き継がない。結果の `round_basis`・`change.head_sha`・`--triage` のファイル・手元の clone は使わない）。`at` が GitHub の記録と2分以内で合う
+7. 同じコメントを、ほかの問いへの答えに使っていない
+
+確かめられないこと: その人のトークンを持つ道具（Bot など）が書いたコメントと、その人が手で書いたコメントは、GitHub の記録では区別できない（README の「確かめられないこと」）。
+
+```json
+{"human_answers": [{
+  "decision": "H1", "question": "workflow の変更を入れてよいですか", "head": "c5809754ea39f1d2b7e6a0c4d8b3f5e9a1c2d7e6",
+  "approved": true, "by": "mon50", "at": "2026-12-09T10:12:00+09:00",
+  "text": "承認 H1 c5809754ea39f1d2b7e6a0c4d8b3f5e9a1c2d7e6\nworkflow の変更はこれでよいです",
+  "source": { "kind": "github", "url": "https://github.com/owner/name/pull/12#issuecomment-123456" }
+}]}
 ```
