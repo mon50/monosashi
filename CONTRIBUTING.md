@@ -21,7 +21,7 @@ python3 -m unittest tests.test_monosashi.RebaseRound   # one group
 ```
 
 - The tests create temporary git repos and need `git` 2.28 or later. They do not use the network: calls to GitHub are replaced with fake functions.
-- CI runs the tests on every push and pull request (Python 3.9 and 3.13, Ubuntu and macOS). See `.github/workflows/test.yml`.
+- CI runs the tests on every push and pull request (Python 3.13 on Ubuntu; Python 3.9 and 3.13 on macOS). See `.github/workflows/test.yml`.
 - Add a test for every fix or new check. For a security-related change, add a test that shows the attack is rejected.
 - `evals/` holds review cases for the skill as a whole (`evals/README.md`). They need an agent to run and are not part of CI.
 

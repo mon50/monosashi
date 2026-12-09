@@ -13,7 +13,7 @@ First stable release. The commands, options, JSON shapes, settings keys, and the
 ### Added
 
 - English `README.md` (the Japanese one moved to `README.ja.md`), `CONTRIBUTING.md`, `SECURITY.md`, and this changelog.
-- GitHub Actions CI that runs the tests on every push and pull request (Python 3.9 and 3.13, Ubuntu and macOS).
+- GitHub Actions CI that runs the tests on every push and pull request (Python 3.13 on Ubuntu; Python 3.9 and 3.13 on macOS).
 - `monosashi.py --version`. A test keeps the version in `SKILL.md`, `monosashi.py`, and `CHANGELOG.md` equal.
 - Evidence (`claim`, `run`) may name a commit as `commit:<40-character sha>`, at most two per evidence item, to compare with an earlier version. `validate --repo` checks that the commit exists and is reachable from the reviewed head or is the previous head. Human output shows it as a 7-character `abc1234`. Bare hashes are still rejected everywhere.
 - A human answer from a chat tool can be recorded as `source.kind: "chat"` (with an optional `tool`). It still never changes the verdict.
