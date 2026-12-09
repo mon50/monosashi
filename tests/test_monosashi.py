@@ -892,6 +892,52 @@ class RebaseRound(unittest.TestCase):
         stay = commit_on(self.repo, main2, {"body.txt": moved_body.replace("line10 changed\n", "line10 changed\nNEW\n")})
         self.assertFalse(self.basis(old, stay)["counted"])
 
+    def test_move_with_same_three_context_lines_is_counted(self):
+        # 再レビューの再現: 上下3行が同じ字面の場所へ動かすと、文脈3行の patch-id は同じになる。
+        # merge-base が同じ回は木の id で決めるので数える
+        body = "    u = load(u)\n    a = 1\n    b = 2\n    c = 3\n    return run(u)\n"
+        fn = lambda name, b: f"def {name}(u):\n    x = 0\n    y = 0\n    z = 0\n{b}\n\n"
+        with_check = body.replace("    a = 1\n", "    a = 1\n    check(u)\n")
+        sh(self.repo, "checkout", "-q", "main")
+        (self.repo / "pay.py").write_text(fn("pay", body) + fn("admin", body), encoding="utf-8")
+        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "pay")
+        base = sh(self.repo, "rev-parse", "HEAD")
+        old = commit_on(self.repo, base, {"pay.py": fn("pay", with_check) + fn("admin", body)})
+        new = commit_on(self.repo, base, {"pay.py": fn("pay", body) + fn("admin", with_check)})
+        p3 = m.own_patch_id(str(self.repo), "main", old, 3)[1]
+        self.assertEqual(p3, m.own_patch_id(str(self.repo), "main", new, 3)[1])  # 文脈3行の patch-id は同じ
+        b = self.basis(old, new)
+        self.assertTrue(b["counted"], b)
+        self.assertIn("木", b["note"])
+        # 同じ中身を別の commit にしただけ（木が同じ）は数えない
+        again = commit_on(self.repo, base, {"pay.py": fn("pay", with_check) + fn("admin", body)}, msg="言い直し")
+        self.assertNotEqual(again, old)
+        self.assertFalse(self.basis(old, again)["counted"])
+
+    def test_large_file_is_counted_without_line_map(self):
+        old = commit_on(self.repo, self.base0, {"body.txt": BODY.replace("line10\n", "line10\nNEW\n")})
+        # base が body.txt の頭と末尾を変えたので、間の残り（前回と今で 18 + 18 行）を difflib で比べる
+        changed = BODY.replace("line1\n", "line1 x\n").replace("line20\n", "line20 x\n")
+        main2 = commit_on(self.repo, self.base0, {"body.txt": changed})
+        sh(self.repo, "branch", "-f", "main", main2)
+        new = commit_on(self.repo, main2, {"body.txt": changed.replace("line10\n", "line10\nNEW\n")})
+        self.assertFalse(self.basis(old, new)["counted"])
+        saved = m.LINE_MAP_MAX
+        m.LINE_MAP_MAX = 30
+        try:
+            b = self.basis(old, new)
+        finally:
+            m.LINE_MAP_MAX = saved
+        self.assertTrue(b["counted"], b)
+        self.assertIn("大きく", b["note"])
+        # 頭と末尾が同じ大きなファイルは、間だけを比べるので速い
+        big = [b"    x = 1", b"    return x", b""] * 8000
+        import time
+        t = time.time()
+        mp = m.line_map(big, big[:12000] + [b"added"] + big[12000:])
+        self.assertLess(time.time() - t, 2)
+        self.assertEqual(mp[12000], 12000); self.assertEqual(mp[12001], 12002)
+
     def test_binary_change_is_counted(self):
         sh(self.repo, "checkout", "-q", "--detach", self.base0)
         (self.repo / "img.bin").write_bytes(b"\x00\x01a"); sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "1")
@@ -1488,9 +1534,18 @@ class Release100Fixes(unittest.TestCase):
         self.assertTrue(key.startswith("nokoru-"), key)
         sh(self.repo, "remote", "set-url", "origin", "file:///srv/git/nokoru.git")
         self.assertTrue(m.repo_key(str(self.repo)).startswith("nokoru-"))
-        for url in ("https://github.com/acme/nokoru.git", "git@github.com:acme/nokoru.git", "ssh://git@github.com/acme/nokoru"):
+        for url in ("https://github.com/acme/nokoru.git", "git@github.com:acme/nokoru.git", "ssh://git@github.com/acme/nokoru",
+                    "github.com:acme/nokoru.git", "myhost:acme/nokoru"):
             sh(self.repo, "remote", "set-url", "origin", url)
             self.assertEqual(m.repo_key(str(self.repo)), "acme__nokoru")
+
+    def test_remote_url_forms(self):
+        path = lambda u: (m.REMOTE_URL.match(u) or {"path": None}) and (m.REMOTE_URL.match(u).group("path") if m.REMOTE_URL.match(u) else None)
+        self.assertEqual(path("github.com:acme/x.git"), "acme/x")       # @ の無い scp の形
+        self.assertEqual(path("git@github.com:acme/x"), "acme/x")
+        self.assertIsNone(path("C:/work/x"))                             # Windows のパス
+        self.assertIsNone(path("/Users/someone/dev/x"))
+        self.assertIsNone(path("../dev/x"))
 
     def test_repo_key_without_origin_is_same_in_worktree(self):
         key = m.repo_key(str(self.repo))

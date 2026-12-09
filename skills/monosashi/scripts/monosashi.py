@@ -796,7 +796,9 @@ def guess_reader(setting, authors, me):
     return "reviewer", "commit に呼んだ人以外のものがある" if me else "呼んだ人が分からない"
 
 
-REMOTE_URL = re.compile(r"^(?:[a-z][a-z0-9+.-]*://(?:[^@/]+@)?[^/]+/|[^@/:]+@[^/:]+:)(?P<path>.+?)(?:\.git)?/*$", re.I)
+# https://host/owner/name、ssh://git@host/owner/name、git@host:owner/name、host:owner/name（@ の無い scp の形）。
+# 「C:/x」のような Windows のパスは、ホストを2文字以上・コロンの後を / 以外に限って外す
+REMOTE_URL = re.compile(r"^(?:[a-z][a-z0-9+.-]*://(?:[^@/]+@)?[^/]+/|(?:[^@/:]+@)?[^@/:]{2,}:(?!/))(?P<path>.+?)(?:\.git)?/*$", re.I)
 
 
 def safe_key(s):
@@ -984,15 +986,34 @@ def parse_u0(raw):
     return files
 
 
+# 置き場所を写すとき、頭と末尾の同じ行を除いた残り（前回と今の行数の和）の上限。
+# 超えたら比べずに数える。difflib は同じ行の多いファイルで遅くなり、5,000行で約0.7秒かかるため
+LINE_MAP_MAX = 5000
+
+
 def line_map(old, new):
     """old の行番号（1始まり）から、base の変化を経た new の行番号への対応。変えられた・消された行は入らない。
-    0（ファイルの頭）と末尾の次（ファイルの終わり）は、いつも対応させる。"""
+    0（ファイルの頭）と末尾の次（ファイルの終わり）は、いつも対応させる。
+    頭と末尾の同じ行はそのまま対応させ、間の残りだけを difflib で比べる。残りが LINE_MAP_MAX を超えたら None。"""
     import difflib
-    sm = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    pre = 0
+    while pre < len(old) and pre < len(new) and old[pre] == new[pre]:
+        pre += 1
+    suf = 0
+    while suf < len(old) - pre and suf < len(new) - pre and old[-1 - suf] == new[-1 - suf]:
+        suf += 1
+    mid_old, mid_new = old[pre:len(old) - suf], new[pre:len(new) - suf]
+    if len(mid_old) + len(mid_new) > LINE_MAP_MAX:
+        return None
     out = {0: 0, len(old) + 1: len(new) + 1}
+    for k in range(pre):
+        out[k + 1] = k + 1
+    for k in range(suf):
+        out[len(old) - k] = len(new) - k
+    sm = difflib.SequenceMatcher(None, mid_old, mid_new, autojunk=False)
     for i, j, n in sm.get_matching_blocks():
         for k in range(n):
-            out[i + k + 1] = j + k + 1
+            out[pre + i + k + 1] = pre + j + k + 1
     return out
 
 
@@ -1024,6 +1045,8 @@ def same_placement(repo, prev, cur):
             return False, f"{b['new'] or b['old']} の変え方が違う"
         old, new = lines(pmb, a["old"]), lines(cmb, b["old"])
         mp = line_map(old, new)
+        if mp is None:
+            return False, f"{b['new'] or b['old']} は base が変えた所が大きく（{LINE_MAP_MAX} 行を超える）、置き場所を比べない"
         mapped = set(mp.values())
 
         def up(i):  # i から上へ、写せる一番近い行（前回の行番号, 今の行番号）
@@ -1113,7 +1136,7 @@ def same_head(repo, prev_head, head):
     return ph if ph and ph == cur else None
 
 
-ROUND_HOW = ("base を除いた差分の git patch-id --verbatim を比べた。base が前回と同じなら文脈3行つき、"
+ROUND_HOW = ("base を除いた差分の git patch-id --verbatim を比べた。base が前回と同じなら head の木の id で決め、"
              "base が変わったなら文脈なしで比べ、行の置き場所は merge-base の行番号を base の変化に沿って写して比べた")
 
 
@@ -1159,8 +1182,19 @@ def round_basis(repo, base, prev_head, head):
         out["note"] = "前回も今も、base を除いた差分が空。base の指し先が疑わしいので、1往復に数えた"
     elif (ppid is None and not pempty) or (cpid is None and not cempty):
         out["note"] = "git patch-id が id を返さなかったので、中身を比べられない。1往復に数えた"
-    elif ppid is not None and ppid == cpid and pmb == cmb:
-        out.update({"counted": False, "note": "base が前回と同じで、base を除いた差分（文脈3行つき）も同じ。往復に数えない"})
+    elif pmb == cmb:
+        # merge-base が同じなら、中身が同じことと木が同じことは同じ。文脈3行の patch-id は行番号を見ないので、
+        # 上下3行が同じ字面の場所へ動かした push を同じと見なしてしまう。木の id で決める
+        try:
+            ptree = git(repo, "rev-parse", f"{ph}^{{tree}}").strip()
+            ctree = git(repo, "rev-parse", f"{cur}^{{tree}}").strip()
+        except RuntimeError:
+            ptree, ctree = None, ""
+        out.update({"previous_tree": ptree, "tree": ctree})
+        if ptree and ptree == ctree:
+            out.update({"counted": False, "note": "base が前回と同じで、head の木も同じ。往復に数えない"})
+        else:
+            out["note"] = "base が前回と同じで、head の木が違う。1往復に数えた"
     elif ppid is not None and ppid == cpid:
         same, why = same_placement(repo, (pmb, praw, ph), (cmb, craw, cur))
         if same:
