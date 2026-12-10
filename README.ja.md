@@ -6,7 +6,7 @@
 
 [English README](README.md)
 
-> **言葉について:** skill の本文（`SKILL.md`・`prompts/`・`references/`）と出力の見出しは日本語で書いている。英語で頼むと、人が書く欄は英語になるが、見出しは日本語のまま。訳の貢献を歓迎する（[CONTRIBUTING.md](CONTRIBUTING.md)）。
+> **言葉について:** skill の本文（`SKILL.md`・`prompts/`・`references/`）と出力の見出しは日本語で書いている。英語で頼むと、人が書く欄は英語になるが、見出しは日本語のまま。1.0.0 の出力は日本語で、英語の出力は今後の版で扱う。訳の貢献を歓迎する（[CONTRIBUTING.md](CONTRIBUTING.md)）。
 
 ## 何をするか
 

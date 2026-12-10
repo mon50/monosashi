@@ -6,7 +6,7 @@ An Agent Skill for code review. monosashi ("ruler" in Japanese) measures a chang
 
 [日本語の README はこちら](README.ja.md)
 
-> **Language note:** the skill's instructions (`SKILL.md`, `prompts/`, `references/`) and the headings of its output are written in Japanese. When you ask in English, the agent writes the free-text fields in English, but the headings stay in Japanese. Translating the skill is welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
+> **Language note:** the skill's instructions (`SKILL.md`, `prompts/`, `references/`) and the headings of its output are written in Japanese. When you ask in English, the agent writes the free-text fields in English, but the headings stay in Japanese. In 1.0.0 the output is Japanese; English output is planned for a later version. Translating the skill is welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## What it does
 
