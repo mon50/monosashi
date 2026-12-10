@@ -794,7 +794,7 @@ BODY = "".join(f"line{i}\n" for i in range(1, 21))
 
 
 class RebaseRound(unittest.TestCase):
-    """中身が同じ rebase を、往復の1回に数えない（dot-documents #10・#13 で上限を超えて止まった）。
+    """中身が同じ rebase を、往復の1回に数えない（文書の repo の PR で、上限を超えて止まった）。
     中身が少しでも違えば（行の位置、空白、字下げ、末尾の改行）数える。確かめられなければ数える。"""
 
     def setUp(self):
@@ -829,6 +829,122 @@ class RebaseRound(unittest.TestCase):
         main2 = commit_on(self.repo, self.base0, {"README.md": "# 題\n\n一覧:\n- a\n- main\n"})
         sh(self.repo, "branch", "-f", "main", main2)
         new = commit_on(self.repo, main2, {"README.md": "# 題\n\n一覧:\n- a\n- main\n- feat\n"})
+        # 1.0.0 から: 文脈を比べないので、隣に base の行が増えただけの衝突の直しは数えない（文書の repo で上限を超えて止まった）
+        b = self.basis(old, new)
+        self.assertFalse(b["counted"], b)
+        # 足した行を、base に前からある別の行の隣へ動かしたら数える
+        moved = commit_on(self.repo, main2, {"README.md": "# 題\n- feat\n\n一覧:\n- a\n- main\n"})
+        self.assertTrue(self.basis(old, moved)["counted"])
+        # 足した行の中身を変えたら数える
+        changed = commit_on(self.repo, main2, {"README.md": "# 題\n\n一覧:\n- a\n- main\n- feat2\n"})
+        self.assertTrue(self.basis(old, changed)["counted"])
+
+    def test_base_changes_neighbor_line(self):
+        # main が PR の隣の行を書き換えた（衝突しない）。PR の行と置き場所は同じなので数えない
+        old = commit_on(self.repo, self.base0, {"README.md": "# 題\n\n一覧:\n- a\n- feat\n"})
+        main2 = commit_on(self.repo, self.base0, {"README.md": "# 題\n\n一覧:\n- a（直した）\n"})
+        sh(self.repo, "branch", "-f", "main", main2)
+        new = commit_on(self.repo, main2, {"README.md": "# 題\n\n一覧:\n- a（直した）\n- feat\n"})
+        b = self.basis(old, new)
+        self.assertFalse(b["counted"], b)
+        self.assertEqual(b["previous_patch_id"], b["patch_id"])
+        # 同じ base の上で、PR の行の位置だけを前からある行の隣へ動かしたら数える
+        moved = commit_on(self.repo, main2, {"README.md": "# 題\n- feat\n\n一覧:\n- a（直した）\n"})
+        self.assertTrue(self.basis(old, moved)["counted"])
+
+    PAY = "def pay(u):\n    u = load(u)\n    return run(u)\n\n\ndef admin(u):\n    u = load(u)\n    return run(u)\n"
+    IN_PAY = "def pay(u):\n    u = load(u)\n    check(u)\n    return run(u)\n\n\ndef admin(u):\n    u = load(u)\n    return run(u)\n"
+    IN_ADMIN = "def pay(u):\n    u = load(u)\n    return run(u)\n\n\ndef admin(u):\n    u = load(u)\n    check(u)\n    return run(u)\n"
+
+    def _pay_move(self, base_ref):
+        # pay() の check(u) を admin() へ動かす。動かした先の上と下の行は、動かす前と同じ字面
+        return commit_on(self.repo, base_ref, {"pay.py": self.IN_PAY})
+
+    def test_move_to_same_looking_place_is_counted(self):
+        # レビューの再現: base が変わっていない回は、文脈3行つきで比べるので数える（0.13.0 と同じ）
+        (self.repo / "pay.py").write_text(self.PAY, encoding="utf-8")
+        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "pay")
+        base = sh(self.repo, "rev-parse", "HEAD")  # main がここまで進む
+        old = self._pay_move(base)
+        new = commit_on(self.repo, base, {"pay.py": self.IN_ADMIN})
+        b = self.basis(old, new)
+        self.assertTrue(b["counted"], b)
+        # base が離れた所で変わった回も、行番号を写して比べるので数える
+        main2 = commit_on(self.repo, base, {"far.txt": "far moved\n"})
+        sh(self.repo, "branch", "-f", "main", main2)
+        new2 = commit_on(self.repo, main2, {"pay.py": self.IN_ADMIN})
+        b = self.basis(old, new2)
+        self.assertTrue(b["counted"], b)
+        self.assertEqual(b["previous_patch_id"], b["patch_id"])  # 行は同じで、置き場所だけが違う
+        # 動かさずに同じ base の上へ載せ直しただけなら数えない
+        same = commit_on(self.repo, main2, {"pay.py": self.IN_PAY})
+        self.assertFalse(self.basis(old, same)["counted"])
+
+    def test_base_changed_neighbor_does_not_allow_move_anywhere(self):
+        # base が前回の上と下の行をどちらも変えた回でも、前からある行を越えて動かしたら数える
+        old = commit_on(self.repo, self.base0, {"body.txt": BODY.replace("line10\n", "line10\nNEW\n")})
+        moved_body = BODY.replace("line10\n", "line10 changed\n").replace("line11\n", "line11 changed\n")
+        main2 = commit_on(self.repo, self.base0, {"body.txt": moved_body})
+        sh(self.repo, "branch", "-f", "main", main2)
+        for target in ("line3\n", "line15\n", "line11 changed\n"):
+            moved = commit_on(self.repo, main2, {"body.txt": moved_body.replace(target, target + "NEW\n")})
+            self.assertTrue(self.basis(old, moved)["counted"], target)
+        stay = commit_on(self.repo, main2, {"body.txt": moved_body.replace("line10 changed\n", "line10 changed\nNEW\n")})
+        self.assertFalse(self.basis(old, stay)["counted"])
+
+    def test_move_with_same_three_context_lines_is_counted(self):
+        # 再レビューの再現: 上下3行が同じ字面の場所へ動かすと、文脈3行の patch-id は同じになる。
+        # merge-base が同じ回は木の id で決めるので数える
+        body = "    u = load(u)\n    a = 1\n    b = 2\n    c = 3\n    return run(u)\n"
+        fn = lambda name, b: f"def {name}(u):\n    x = 0\n    y = 0\n    z = 0\n{b}\n\n"
+        with_check = body.replace("    a = 1\n", "    a = 1\n    check(u)\n")
+        sh(self.repo, "checkout", "-q", "main")
+        (self.repo / "pay.py").write_text(fn("pay", body) + fn("admin", body), encoding="utf-8")
+        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "pay")
+        base = sh(self.repo, "rev-parse", "HEAD")
+        old = commit_on(self.repo, base, {"pay.py": fn("pay", with_check) + fn("admin", body)})
+        new = commit_on(self.repo, base, {"pay.py": fn("pay", body) + fn("admin", with_check)})
+        p3 = m.own_patch_id(str(self.repo), "main", old, 3)[1]
+        self.assertEqual(p3, m.own_patch_id(str(self.repo), "main", new, 3)[1])  # 文脈3行の patch-id は同じ
+        b = self.basis(old, new)
+        self.assertTrue(b["counted"], b)
+        self.assertIn("木", b["note"])
+        # 同じ中身を別の commit にしただけ（木が同じ）は数えない
+        again = commit_on(self.repo, base, {"pay.py": fn("pay", with_check) + fn("admin", body)}, msg="言い直し")
+        self.assertNotEqual(again, old)
+        self.assertFalse(self.basis(old, again)["counted"])
+
+    def test_large_file_is_counted_without_line_map(self):
+        old = commit_on(self.repo, self.base0, {"body.txt": BODY.replace("line10\n", "line10\nNEW\n")})
+        # base が body.txt の頭と末尾を変えたので、間の残り（前回と今で 18 + 18 行）を difflib で比べる
+        changed = BODY.replace("line1\n", "line1 x\n").replace("line20\n", "line20 x\n")
+        main2 = commit_on(self.repo, self.base0, {"body.txt": changed})
+        sh(self.repo, "branch", "-f", "main", main2)
+        new = commit_on(self.repo, main2, {"body.txt": changed.replace("line10\n", "line10\nNEW\n")})
+        self.assertFalse(self.basis(old, new)["counted"])
+        saved = m.LINE_MAP_MAX
+        m.LINE_MAP_MAX = 30
+        try:
+            b = self.basis(old, new)
+        finally:
+            m.LINE_MAP_MAX = saved
+        self.assertTrue(b["counted"], b)
+        self.assertIn("大きく", b["note"])
+        # 頭と末尾が同じ大きなファイルは、間だけを比べるので速い
+        big = [b"    x = 1", b"    return x", b""] * 8000
+        import time
+        t = time.time()
+        mp = m.line_map(big, big[:12000] + [b"added"] + big[12000:])
+        self.assertLess(time.time() - t, 2)
+        self.assertEqual(mp[12000], 12000); self.assertEqual(mp[12001], 12002)
+
+    def test_binary_change_is_counted(self):
+        sh(self.repo, "checkout", "-q", "--detach", self.base0)
+        (self.repo / "img.bin").write_bytes(b"\x00\x01a"); sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "1")
+        old = sh(self.repo, "rev-parse", "HEAD")
+        sh(self.repo, "checkout", "-q", "--detach", self.base0)
+        (self.repo / "img.bin").write_bytes(b"\x00\x02a"); sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "2")
+        new = sh(self.repo, "rev-parse", "HEAD")
         self.assertTrue(self.basis(old, new)["counted"])
 
     def test_moved_line_is_counted(self):
@@ -886,8 +1002,8 @@ class RebaseRound(unittest.TestCase):
         self.assertTrue(self.basis(old, new, base="origin/main")["counted"])
 
     def test_github_base_sha_is_used(self):
-        self.assertEqual(m.pr_base_sha("mon50/x#10", lambda p: {"base": {"sha": "a" * 40}} if p == "repos/mon50/x/pulls/10" else None), "a" * 40)
-        self.assertIsNone(m.pr_base_sha("mon50/x#10", lambda p: None))
+        self.assertEqual(m.pr_base_sha("acme/x#10", lambda p: {"base": {"sha": "a" * 40}} if p == "repos/acme/x/pulls/10" else None), "a" * 40)
+        self.assertIsNone(m.pr_base_sha("acme/x#10", lambda p: None))
         self.assertIsNone(m.pr_base_sha(None, lambda p: {"base": {"sha": "a" * 40}}))
 
     def test_git_replace_is_counted(self):
@@ -959,16 +1075,16 @@ class RebaseRound(unittest.TestCase):
         old = commit_on(self.repo, self.base0, {"app.py": "def f():\n    return 2\n"})
         main2 = commit_on(self.repo, self.base0, {"far.txt": "far moved\n"})
         new = commit_on(self.repo, main2, {"app.py": "def f():\n    return 2\n"})
-        gh = lambda sha: (lambda p: {"base": {"sha": sha}} if p == "repos/mon50/x/pulls/10" else None)
-        b = m.decide_round(str(self.repo), "mon50/x#10", old, new, gh(main2))
+        gh = lambda sha: (lambda p: {"base": {"sha": sha}} if p == "repos/acme/x/pulls/10" else None)
+        b = m.decide_round(str(self.repo), "acme/x#10", old, new, gh(main2))
         self.assertFalse(b["counted"], b)
         self.assertEqual(b["base_from"], "GitHub の PR の base.sha")
         # 中身を足した push。手元の main を今の head に向けても、GitHub の base.sha で比べるので数える
         added = commit_on(self.repo, main2, {"app.py": "def f():\n    return 2\n", "far.txt": "far moved\nadded\n"})
         sh(self.repo, "branch", "-f", "main", added)
-        self.assertTrue(m.decide_round(str(self.repo), "mon50/x#10", old, added, gh(main2))["counted"])
+        self.assertTrue(m.decide_round(str(self.repo), "acme/x#10", old, added, gh(main2))["counted"])
         # base.sha が取れないとき（--pr が無い、gh が失敗）は、手元の main を見ずに数える
-        for pr, fetch in [(None, gh(main2)), ("mon50/x#10", lambda p: None)]:
+        for pr, fetch in [(None, gh(main2)), ("acme/x#10", lambda p: None)]:
             b = m.decide_round(str(self.repo), pr, old, new, fetch)
             self.assertTrue(b["counted"]); self.assertIn("base.sha を取れない", b["note"])
 
@@ -990,9 +1106,9 @@ class RebaseRound(unittest.TestCase):
 
 Q = "workflow の変更を入れてよいか"
 Q2 = "往復を続けてよいか"
-PR = "mon50/x#10"
-URL = "https://github.com/mon50/x/pull/10#issuecomment-555"
-URL2 = "https://github.com/mon50/x/pull/10#issuecomment-556"
+PR = "acme/x#10"
+URL = "https://github.com/acme/x/pull/10#issuecomment-555"
+URL2 = "https://github.com/acme/x/pull/10#issuecomment-556"
 
 
 def wait_q(i="H1", kind="human_required_path", q=Q):
@@ -1013,36 +1129,36 @@ class HumanAnswers(unittest.TestCase):
         self.base0 = sh(self.repo, "rev-parse", "HEAD")
         self.head = commit_on(self.repo, self.base0, {"src/a.ts": "x\n" * 9 + "y\n"}, "feat")
         self.pr_head, self.pr_base, self.default_branch = self.head, "main", "main"
-        self.approvers_cfg = {"human_approvers": ["mon50"]}
+        self.approvers_cfg = {"human_approvers": ["alice"]}
         self.comments = {"555": self.comment(f"承認 H1 {self.head}\nworkflow の変更はこれでよいです"),
                          "556": self.comment(f"承認 H2 {self.head}\n続けてよいです")}
         self.calls = []
 
-    def comment(self, body, login="mon50", typ="User", app=None, at="2026-12-09T01:12:30Z"):
+    def comment(self, body, login="alice", typ="User", app=None, at="2026-12-09T01:12:30Z"):
         return {"user": {"login": login, "type": typ}, "performed_via_github_app": app, "body": body,
-                "created_at": at, "issue_url": "https://api.github.com/repos/mon50/x/issues/10"}
+                "created_at": at, "issue_url": "https://api.github.com/repos/acme/x/issues/10"}
 
     def fetch(self, path):
         self.calls.append(path)
-        if path == "repos/mon50/x/pulls/10":
+        if path == "repos/acme/x/pulls/10":
             return {"base": {"ref": self.pr_base}, "head": {"sha": self.pr_head}}
-        if path == "repos/mon50/x":
+        if path == "repos/acme/x":
             return {"default_branch": self.default_branch}
-        if path == f"repos/mon50/x/contents/.monosashi/config.json?ref={self.default_branch}":
+        if path == f"repos/acme/x/contents/.monosashi/config.json?ref={self.default_branch}":
             if self.approvers_cfg is None:
                 return None
             raw = json.dumps(self.approvers_cfg).encode("utf-8")
             return {"content": __import__("base64").b64encode(raw).decode("ascii")}
         cid = path.rsplit("/", 1)[-1]
-        if path.startswith("repos/mon50/x/issues/comments/") and cid in self.comments:
+        if path.startswith("repos/acme/x/issues/comments/") and cid in self.comments:
             return self.comments[cid]
         return None
 
     def answer(self, i="H1", cid="555", **kw):
         c = self.comments[cid]
-        a = {"decision": i, "approved": True, "by": "mon50", "at": "2026-12-09T10:12:00+09:00", "text": c["body"],
+        a = {"decision": i, "approved": True, "by": "alice", "at": "2026-12-09T10:12:00+09:00", "text": c["body"],
              "head": self.head, "question": Q if i == "H1" else Q2,
-             "source": {"kind": "github", "url": f"https://github.com/mon50/x/pull/10#issuecomment-{cid}"}}
+             "source": {"kind": "github", "url": f"https://github.com/acme/x/pull/10#issuecomment-{cid}"}}
         a.update(kw)
         return a
 
@@ -1109,7 +1225,7 @@ class HumanAnswers(unittest.TestCase):
         errs, v = self.run_v(self.res([self.answer("H1"), self.answer("H2", question=Q2)], qs))
         self.assertTrue(any("同じコメント" in e for e in errs), errs)
         # URL の書き方を変えて同じコメントを指しても、2つ目は使えない
-        a2 = self.answer("H2", question=Q2, source={"kind": "github", "url": "https://github.com/mon50/x/issues/10#issuecomment-555"})
+        a2 = self.answer("H2", question=Q2, source={"kind": "github", "url": "https://github.com/acme/x/issues/10#issuecomment-555"})
         r = self.res([self.answer("H1"), a2], qs)
         self.assertEqual(self.run_v(r)[1], "needs_human")
 
@@ -1229,8 +1345,8 @@ class HumanAnswers(unittest.TestCase):
         self.assertIn("前の回", self.why(r))
 
     def test_review_and_line_comment_sources_fail(self):
-        for url in ["https://github.com/mon50/x/pull/10#pullrequestreview-777",
-                    "https://github.com/mon50/x/pull/10#discussion_r888"]:
+        for url in ["https://github.com/acme/x/pull/10#pullrequestreview-777",
+                    "https://github.com/acme/x/pull/10#discussion_r888"]:
             errs, v = self.run_v(self.res([self.answer(source={"kind": "github", "url": url})]))
             self.assertTrue(any("review" in e for e in errs), (url, errs))
             self.assertEqual(v, "needs_human")
@@ -1238,9 +1354,10 @@ class HumanAnswers(unittest.TestCase):
 
     def test_unverifiable_cases_keep_waiting(self):
         cases = {
-            "human_approvers にいない": dict(by="Sota"),
-            "このレビューの PR": dict(source={"kind": "github", "url": "https://github.com/mon50/other/pull/3#issuecomment-555"}),
-            "Orca": dict(source={"kind": "orca", "item": "item_12", "event": "34"}),
+            "human_approvers にいない": dict(by="mallory"),
+            "このレビューの PR": dict(source={"kind": "github", "url": "https://github.com/acme/other/pull/3#issuecomment-555"}),
+            "会話の道具": dict(source={"kind": "chat", "tool": "chat-bot", "item": "item_12", "event": "34"}),
+            "会話の道具での答えは": dict(source={"kind": "orca", "item": "item_12", "event": "34"}),
             "GitHub の記録": dict(at="2001-01-01T00:00:00+00:00"),
             "1行目の sha と違う": dict(head="1234567"),
         }
@@ -1257,19 +1374,19 @@ class HumanAnswers(unittest.TestCase):
         # ruler（--ruler）や利用者の設定に書いても効かない。base の .monosashi/config.json だけ
         self.approvers_cfg = None
         r = self.res([self.answer()])
-        self.assertEqual(self.run_v(r, ruler=dict(DEFAULT, human_approvers=["mon50"]))[1], "needs_human")
+        self.assertEqual(self.run_v(r, ruler=dict(DEFAULT, human_approvers=["alice"]))[1], "needs_human")
         self.assertIn(".monosashi/config.json", self.why(r))
         self.approvers_cfg = {"human_approvers": ["someone"]}
         r = self.res([self.answer()])
         self.assertEqual(self.run_v(r)[1], "needs_human")
-        mr = m.merge_ruler(DEFAULT, {"human_approvers": ["claude-bot"]}, {"human_approvers": ["mon50"]}, {"human_approvers": ["mon50", "claude-bot"]})
-        self.assertEqual(mr["human_approvers"], ["mon50"])
+        mr = m.merge_ruler(DEFAULT, {"human_approvers": ["claude-bot"]}, {"human_approvers": ["alice"]}, {"human_approvers": ["alice", "claude-bot"]})
+        self.assertEqual(mr["human_approvers"], ["alice"])
         self.assertEqual([x["key"] for x in mr["ignored"]], ["human_approvers", "human_approvers"])
 
     def test_bot_authors_keep_waiting(self):
         for login, typ, app in [("Claude Code", "User", None), ("github-actions[bot]", "Bot", None),
                                 ("Copilot", "Bot", None), ("claude-bot", "User", None), ("monosashi-bot", "User", None),
-                                ("mon50", "Bot", None), ("mon50", "User", {"slug": "some-app"})]:
+                                ("alice", "Bot", None), ("alice", "User", {"slug": "some-app"})]:
             self.comments["555"] = self.comment(f"承認 H1 {self.head}", login, typ, app)
             r = self.res([self.answer()])
             self.assertEqual(self.run_v(r)[1], "needs_human", login)
@@ -1285,7 +1402,7 @@ class HumanAnswers(unittest.TestCase):
     def test_bad_answers_fail(self):
         cases = {
             "source": self.answer(source={}),
-            "source.event": self.answer(source={"kind": "orca", "item": "item_12", "event": ""}),
+            "source.event": self.answer(source={"kind": "chat", "item": "item_12", "event": ""}),
             "対応しません": self.answer("H9", question=Q),
             "text": self.answer(text=""),
             "head": self.answer(head=""),
@@ -1329,7 +1446,238 @@ class HumanAnswers(unittest.TestCase):
 
     def test_validate_cli_rejects_answer_without_source(self):
         d = Path(tempfile.mkdtemp())
-        p = d / "r.json"; p.write_text(json.dumps(self.res([self.answer(source={"kind": "orca"})]), ensure_ascii=False))
+        p = d / "r.json"; p.write_text(json.dumps(self.res([self.answer(source={"kind": "chat"})]), ensure_ascii=False))
         out = subprocess.run([sys.executable, SCRIPT, "validate", str(p)], capture_output=True, text=True)
         self.assertEqual(out.returncode, 1)
         self.assertIn("source.item", out.stderr)
+
+
+def run_cli(*args, home=None):
+    env = dict(os.environ, MONOSASHI_HOME=home or tempfile.mkdtemp())
+    return subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, env=env)
+
+
+class Release100Fixes(unittest.TestCase):
+    """1.0.0 の前に直した5つと、往復の確かめの順番。"""
+
+    def setUp(self):
+        self.repo = new_repo()
+        (self.repo / "README.md").write_text("# x\n", encoding="utf-8")
+        (self.repo / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "init")
+        self.base = sh(self.repo, "rev-parse", "HEAD")
+
+    # 1. 日本語のファイル名
+    def test_japanese_paths_are_not_quoted(self):
+        (self.repo / "設計").mkdir()
+        head = commit_on(self.repo, self.base, {"設計/画面.md": "一行目\n二行目\n", "app.py": "def f():\n    return 2\n"})
+        out = run_cli("triage", "--repo", str(self.repo), "--base", self.base, "--head", head)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        paths = [r["path"] for r in json.loads(out.stdout)["per_file"]]
+        self.assertIn("設計/画面.md", paths)
+        self.assertFalse(any("\\" in p or p.startswith('"') for p in paths), paths)
+        self.assertIn("設計/画面.md", m.added_lines(str(self.repo), f"{self.base}...{head}"))
+        r = result(change={"base": self.base, "head": head, "purpose": "p"}, findings=[finding(file="設計/画面.md", line=2)])
+        self.assertFalse([e for e in m.check_lines(r, str(self.repo)) if e.startswith("F1:")])
+
+    def test_unquote_path(self):
+        self.assertEqual(m.unquote_path('"\\350\\250\\255\\350\\250\\210/a b.md"'), "設計/a b.md")
+        self.assertEqual(m.unquote_path('"a\\tb\\"c.md"'), 'a\tb"c.md')
+        self.assertEqual(m.unquote_path("plain.md"), "plain.md")
+        self.assertEqual(m.diff_path('+++ "b/\\350\\250\\255.md"'), "設.md")
+        self.assertIsNone(m.diff_path("+++ /dev/null"))
+
+    def test_renamed_path_in_braces(self):
+        (self.repo / "src" / "old").mkdir(parents=True)
+        (self.repo / "src" / "old" / "f.py").write_text("x = 1\n" * 20, encoding="utf-8")
+        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "add")
+        b = sh(self.repo, "rev-parse", "HEAD")
+        sh(self.repo, "mv", "src/old", "src/new"); sh(self.repo, "commit", "-qm", "mv")
+        rows = m.numstat(str(self.repo), f"{b}...HEAD")
+        self.assertEqual([r[2] for r in rows], ["src/new/f.py"])
+
+    # 2. 画像などのバイナリ
+    def test_binary_files_do_not_crash(self):
+        sh(self.repo, "checkout", "-q", "--detach", self.base)
+        (self.repo / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe\x00\x01" * 50)
+        (self.repo / "latin.txt").write_bytes("caf\xe9\n".encode("latin-1"))
+        sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "bin")
+        head = sh(self.repo, "rev-parse", "HEAD")
+        out = run_cli("triage", "--repo", str(self.repo), "--base", self.base, "--head", head)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = {r["path"]: r for r in json.loads(out.stdout)["per_file"]}
+        self.assertTrue(rows["logo.png"].get("binary"))
+        self.assertEqual(rows["logo.png"]["lines"], 0)
+        out = run_cli("index", "--repo", str(self.repo), "--base", self.base, "--head", head)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        r = result(change={"base": self.base, "head": head, "purpose": "p"}, findings=[finding(file="logo.png", line=1)])
+        self.assertFalse([e for e in m.check_lines(r, str(self.repo)) if e.startswith("F1:")])
+
+    def test_patch_id_keeps_bytes(self):
+        # UTF-8 で読めない別々のバイトを置き換えて同じに見せない（中身が違えば往復に数える）
+        a = commit_on(self.repo, self.base, {"app.py": "def f():\n    return 2\n"})
+        sh(self.repo, "checkout", "-q", "--detach", a)
+        (self.repo / "x.txt").write_bytes(b"v\xe9\n"); sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "1")
+        old = sh(self.repo, "rev-parse", "HEAD")
+        sh(self.repo, "checkout", "-q", "--detach", a)
+        (self.repo / "x.txt").write_bytes(b"v\xe8\n"); sh(self.repo, "add", "."); sh(self.repo, "commit", "-qm", "2")
+        new = sh(self.repo, "rev-parse", "HEAD")
+        b = m.round_basis(str(self.repo), self.base, old, new)
+        self.assertTrue(b["counted"], b)
+        self.assertNotEqual(b["previous_patch_id"], b["patch_id"])
+
+    # 3. 保存先の名前
+    def test_repo_key_for_local_path_origin(self):
+        sh(self.repo, "remote", "add", "origin", "/Users/someone/dev/nokoru")
+        key = m.repo_key(str(self.repo))
+        self.assertFalse(key.startswith("dev__"), key)
+        self.assertTrue(key.startswith("nokoru-"), key)
+        sh(self.repo, "remote", "set-url", "origin", "file:///srv/git/nokoru.git")
+        self.assertTrue(m.repo_key(str(self.repo)).startswith("nokoru-"))
+        for url in ("https://github.com/acme/nokoru.git", "git@github.com:acme/nokoru.git", "ssh://git@github.com/acme/nokoru",
+                    "github.com:acme/nokoru.git", "myhost:acme/nokoru"):
+            sh(self.repo, "remote", "set-url", "origin", url)
+            self.assertEqual(m.repo_key(str(self.repo)), "acme__nokoru")
+
+    def test_remote_url_forms(self):
+        path = lambda u: (m.REMOTE_URL.match(u) or {"path": None}) and (m.REMOTE_URL.match(u).group("path") if m.REMOTE_URL.match(u) else None)
+        self.assertEqual(path("github.com:acme/x.git"), "acme/x")       # @ の無い scp の形
+        self.assertEqual(path("git@github.com:acme/x"), "acme/x")
+        self.assertIsNone(path("C:/work/x"))                             # Windows のパス
+        self.assertIsNone(path("/Users/someone/dev/x"))
+        self.assertIsNone(path("../dev/x"))
+
+    def test_repo_key_without_origin_is_same_in_worktree(self):
+        key = m.repo_key(str(self.repo))
+        wt = Path(tempfile.mkdtemp()) / "other-name"
+        sh(self.repo, "worktree", "add", "-q", "--detach", str(wt))
+        self.assertEqual(m.repo_key(str(wt)), key)
+        self.assertTrue(key.startswith(self.repo.name + "-"))
+
+    def test_previous_found_under_legacy_key(self):
+        sh(self.repo, "remote", "add", "origin", "/Users/someone/dev/nokoru")
+        home = Path(tempfile.mkdtemp()); old = m.HOME; m.HOME = home
+        try:
+            sh(self.repo, "checkout", "-q", "-b", "feat")
+            legacy = home / "runs" / "dev__nokoru" / "feat.json"
+            legacy.parent.mkdir(parents=True)
+            legacy.write_text(json.dumps({"round": 2, "head": self.base, "findings": []}))
+            prev, src = m.find_previous(str(self.repo), "HEAD")
+            self.assertEqual(prev["round"], 2)
+            self.assertIn("dev__nokoru", src)
+        finally:
+            m.HOME = old
+
+    # 4. 文書だけの repo の決まり
+    def test_docs_only_repo_does_not_collect_drafts_as_rules(self):
+        t = new_repo()
+        drafts = {f"draft-{i}.md": "この記事では宣伝をしない。\n必ず写真を載せる\n" for i in range(14)}
+        files = dict(drafts, **{"README.md": "下書きは必ず日付を付ける\n", "CLAUDE.md": "決まり\n"})
+        for k, v in files.items():
+            (t / k).write_text(v, encoding="utf-8")
+        sh(t, "add", "."); sh(t, "commit", "-qm", "b")
+        paths = [x["path"] for x in m.rule_sources(str(t), "main", ["draft-3.md"])]
+        self.assertEqual(sorted(paths), ["CLAUDE.md", "README.md"])
+        # 変えたのが README なら、README 自身は決まりに数えない
+        self.assertEqual([x["path"] for x in m.rule_sources(str(t), "main", ["README.md"])], ["CLAUDE.md"])
+
+    def test_code_repo_still_reads_docs_rules(self):
+        t = new_repo()
+        for k, v in {"docs/guide.md": "例外は必ず握りつぶさない\n", "notes.md": "必ず試験を足す\n", "src/a.ts": "1\n"}.items():
+            (t / k).parent.mkdir(parents=True, exist_ok=True); (t / k).write_text(v, encoding="utf-8")
+        sh(t, "add", "."); sh(t, "commit", "-qm", "b")
+        paths = [x["path"] for x in m.rule_sources(str(t), "main", ["src/a.ts"])]
+        self.assertIn("docs/guide.md", paths); self.assertIn("notes.md", paths)
+
+    # 5. 根拠に commit を示す
+    def test_commit_ref_allowed_only_in_evidence(self):
+        sha = "c5809754ea39f1d2b7e6a0c4d8b3f5e9a1c2d7e6"
+        ok = result(pass_reasons=[claim(f"前の版 commit:{sha} と同じ差分", ["src/a.ts:3"])])
+        self.assertFalse(any("ハッシュ" in e for e in m.check(ok, DEFAULT)[0]))
+        for bad in (result(pass_reasons=[claim(f"前の版 {sha[:7]} と同じ差分", ["src/a.ts:3"])]),
+                    result(findings=[finding(cause=f"commit:{sha} が変えた")])):
+            self.assertTrue(any("ハッシュ" in e for e in m.check(bad, DEFAULT)[0]))
+        many = result(pass_reasons=[claim(f"commit:{sha} commit:{sha} commit:{sha}", ["src/a.ts:3"])])
+        self.assertTrue(any("3 個" in e for e in m.check(many, DEFAULT)[0]))
+        self.assertIn("`c580975`", m.proof_text(claim(f"前の版 commit:{sha} と同じ", ["a:1"])))
+        # 40文字でも字数は7文字で数える
+        long_ = result(pass_reasons=[claim("あ" * 130 + f"commit:{sha}", ["src/a.ts:3"])])
+        self.assertFalse(any("claim が" in e for e in m.check(long_, DEFAULT)[0]))
+
+    def test_commit_ref_must_exist_and_be_reachable(self):
+        head = commit_on(self.repo, self.base, {"app.py": "def f():\n    return 2\n"})
+        other = commit_on(self.repo, self.base, {"app.py": "def f():\n    return 3\n"})
+        chg = {"base": self.base, "head": head, "purpose": "p"}
+        mk = lambda sha: result(change=chg, pass_reasons=[claim(f"前の版 commit:{sha} では1を返す", ["app.py:2"])])
+        self.assertEqual(m.check_commit_refs(mk(self.base), str(self.repo)), [])
+        self.assertTrue(m.check_commit_refs(mk("f" * 40), str(self.repo)))          # 作り話の sha
+        self.assertTrue(m.check_commit_refs(mk(other), str(self.repo)))             # head から辿れない
+        self.assertEqual(m.check_commit_refs(mk(other), str(self.repo), {"round_basis": {"previous_head": other}}), [])
+        self.assertTrue(m.check_commit_refs(mk(self.base), None))                   # --repo が無い
+        self.assertEqual(m.check_commit_refs(result(), None), [])
+
+    # 往復: 同じ head なら、GitHub にも clone の確かめにも行かない
+    def test_same_head_decided_before_github_and_shallow(self):
+        head = commit_on(self.repo, self.base, {"app.py": "def f():\n    return 2\n"})
+        (self.repo / ".git" / "shallow").write_text(self.base + "\n", encoding="utf-8")
+
+        def boom(path):
+            raise AssertionError("GitHub に聞いた: " + path)
+        b = m.decide_round(str(self.repo), "acme/x#1", head, head, boom)
+        self.assertFalse(b["counted"], b)
+        self.assertEqual(b["note"], m.SAME_HEAD_NOTE)
+        self.assertFalse(m.decide_round(str(self.repo), None, head[:12], head, boom)["counted"])
+        # 違う head は今までどおり: base.sha が取れなければ数える
+        self.assertTrue(m.decide_round(str(self.repo), None, self.base, head, lambda p: None)["counted"])
+        self.assertTrue(m.round_basis(str(self.repo), "main", self.base, head)["counted"])  # 浅い clone
+        self.assertFalse(m.round_basis(str(self.repo), "main", head, head)["counted"])
+
+    def test_japanese_paths_in_per_file_and_coverage(self):
+        # repo の設定で core.quotePath を true にしても、引用形にならない（07_launch/Web版… の件）
+        sh(self.repo, "config", "core.quotePath", "true")
+        (self.repo / "07_launch").mkdir()
+        head = commit_on(self.repo, self.base, {"07_launch/Web版の手順.md": "一\n二\n"})
+        out = run_cli("triage", "--repo", str(self.repo), "--base", self.base, "--head", head)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        tri = json.loads(out.stdout)
+        self.assertEqual([r["path"] for r in tri["per_file"]], ["07_launch/Web版の手順.md"])
+        d = Path(tempfile.mkdtemp())
+        (d / "t.json").write_text(json.dumps(tri, ensure_ascii=False), encoding="utf-8")
+        cov = [{"file": "07_launch/Web版の手順.md", "checked": "全部読んだ", "result": "ok", "note": "手順が正しい"}]
+        r = result(change={"base": self.base, "head": head, "purpose": "手順を足す"}, coverage=cov,
+                   triage={"depth": tri["suggested_depth"], "reason": "文書だけ"},
+                   pass_reasons=[claim("手順の2行目が正しい", ["07_launch/Web版の手順.md:2"])],
+                   key_fact=dict(claim("2行で終わる", ["07_launch/Web版の手順.md:2"], 2), impact="文書だけ", why_ok="手順どおり"),
+                   suspicions=[{"what": "抜け", "why_ok": "無い", "proof": claim("2行ある", ["07_launch/Web版の手順.md:1"])}],
+                   design={"summary": "文書だけ", "map": {"decisions": [claim("手順は1か所", ["07_launch/Web版の手順.md:1"])]},
+                           "from_scratch": {"same": True}})
+        (d / "r.json").write_text(json.dumps(r, ensure_ascii=False), encoding="utf-8")
+        out = run_cli("validate", str(d / "r.json"), "--triage", str(d / "t.json"), "--repo", str(self.repo))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn("coverage", out.stderr)
+        # 引用形の名前で書いた coverage は、変えたファイルを書いていないとして落ちる
+        bad = dict(r, coverage=[dict(cov[0], file='"07_launch/Web\\347\\211\\210.md"')])
+        errs, _ = m.check(bad, DEFAULT, tri)
+        self.assertTrue(any("Web版の手順.md" in e for e in errs))
+
+
+class Versions(unittest.TestCase):
+    def test_versions_agree(self):
+        import re
+        skill = (ROOT / "skills/monosashi/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn(f'version: "{m.VERSION}"', skill)
+        changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        first = re.search(r"^## \[(\d+\.\d+\.\d+)\]", changelog, re.M)
+        self.assertEqual(first.group(1), m.VERSION)
+        out = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), f"monosashi {m.VERSION}")
+
+
+class TreeFiles(unittest.TestCase):
+    def test_odd_names_are_listed_as_is(self):
+        repo = new_repo()
+        names = ["設計/画面.md", 'a "q".md', "tab\tname.md", "new\nline.md"]
+        for n in names:
+            (repo / n).parent.mkdir(parents=True, exist_ok=True); (repo / n).write_text("x\n", encoding="utf-8")
+        sh(repo, "add", "."); sh(repo, "commit", "-qm", "b")
+        self.assertEqual(sorted(m.tree_files(str(repo), "main")), sorted(names))

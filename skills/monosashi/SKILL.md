@@ -8,7 +8,7 @@ allowed-tools:
   - Bash(git log *)
   - Bash(git show *)
 metadata:
-  version: "0.13.0"
+  version: "1.0.0"
 ---
 
 # monosashi
