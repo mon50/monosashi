@@ -1763,3 +1763,7 @@ class Deploy(unittest.TestCase):
         r = result(verdict="pass", deploy={"merge_reaches": "none", "how": "rel.yml は tag の push で deploy する", "later": "tag を打ったとき"})
         self.assertIn("マージしても本番には出ません。本番に出るのは、tag を打ったときです（根拠: rel.yml は tag の push で deploy する）。", m.render_human(r))
         self.assertIn("- 本番: マージしても本番には出ません", m.render_github(r)["summary"])
+
+    def test_rules_read_applied_must_be_text(self):
+        r = result(rules_read=[{"path": "AGENTS.md", "status": "read", "applied": ["a", "b"]}])
+        self.assertTrue(any("applied" in e for e in m.check_rules_read(r, {})))

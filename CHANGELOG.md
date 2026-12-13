@@ -18,6 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - `index` compares with the base branch when merging ships to production (read from settings, CI, or the branch name), and with a production branch such as `origin/release` when one exists and merges do not ship. The `released_ref` setting still wins, and tags are used otherwise.
 
+### Fixed
+
+- `validate` rejects `rules_read[].applied` and `note` written as lists. Before, they passed and `render` stopped with an error.
+
 ## [1.0.0] - 2026-12-11
 
 First stable release. The commands, options, JSON shapes, settings keys, and the human answer format are now the public interface (see "Versioning" in the README).

@@ -1921,6 +1921,10 @@ RUN_RE = re.compile(r"動かし|実行し|試験.*通|テスト.*通|tsc|lint|np
 def check_rules_read(result, triage):
     """集めた決まりを、すべて読んだか当てはまらないかに振り分けたか。"""
     errs = []
+    for r in result.get("rules_read", []):
+        for k in ("applied", "note"):
+            if k in r and not isinstance(r[k], str):
+                errs.append(f"rules_read（{r.get('path')}）: {k} は1つの文字列で書いてください（リストにしない）")
     srcs = (triage or {}).get("rule_sources") or []
     if not srcs:
         return errs
