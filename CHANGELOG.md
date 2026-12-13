@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `triage` reports `deploy`: whether merging into the base ships to production right away (`production`), to a pre-production environment (`staging`), or not until a later step such as a release branch, a tag, or a manual run (`none`), or `unknown`. It reads, in order, the `deploy` setting, GitHub Actions workflows that run a deploy command (by their push branches, tags, release, or manual trigger), the base branch name, platform files such as `vercel.json`, and release tools. Deploy-related lines in `README.md` and `docs/` are listed as `doc_hints` for the agent to read.
+- New setting `deploy` (`merge_reaches`, `later`, `note`) for teams to state how merges reach production. It wins over what the script reads.
+- When merging ships to production and the change touches code, config, CI, or migrations, `triage` raises the course to at least standard. In that case a passing result needs a key fact at level 3 or higher, and the human and GitHub output say so when the key fact was not run (level 4).
+- Results take a `deploy` field (`merge_reaches`, `how`, `later`, `loc`, `override_reason`). `validate` requires it when the triage passed to it has `deploy`, and asks for `override_reason` when it disagrees with what the script read from the settings or CI. Results validated without such a triage are checked as before.
+- The human output shows one line on how the merge reaches production, and the GitHub summary shows it in the "本番" line.
+
+### Changed
+
+- `index` compares with the base branch when merging ships to production (read from settings, CI, or the branch name), and with a production branch such as `origin/release` when one exists and merges do not ship. The `released_ref` setting still wins, and tags are used otherwise.
+
+### Fixed
+
+- `validate` rejects `rules_read[].applied` and `note` written as lists. Before, they passed and `render` stopped with an error.
+
 ## [1.0.0] - 2026-12-11
 
 First stable release. The commands, options, JSON shapes, settings keys, and the human answer format are now the public interface (see "Versioning" in the README).

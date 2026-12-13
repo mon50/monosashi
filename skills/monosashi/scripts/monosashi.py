@@ -640,6 +640,172 @@ def guard_config(repo, head):
     return {"lang": lang, "files": names[:20], "found": found}
 
 
+# マージのあと、どこまで出るか（本番に直に出るか、後に関門があるか）。CI・置き場所の設定・branch の名前から読む
+DEPLOY_CMD = re.compile(r"\b(deploy|vercel\b.*--prod|wrangler (?:deploy|publish)|fly deploy|gcloud (?:run|app) deploy|firebase deploy|netlify deploy|"
+                        r"serverless deploy|sls deploy|cdk deploy|terraform apply|kubectl (?:apply|rollout|set image)|helm (?:upgrade|install)|"
+                        r"eb deploy|aws ecs update-service|aws s3 sync|heroku|gh-pages|npm publish|pnpm publish|twine upload|docker push|"
+                        r"cap (?:production )?deploy|capistrano|amplify publish)", re.I)
+PROD_ENV = re.compile(r"^\s*(?:environment|name|url)\s*:\s*['\"]?(?:production|prod|prd|live)\b|--prod\b|\bproduction\b", re.I | re.M)
+STAGE_ENV = re.compile(r"\b(staging|stage|stg|preview|development|dev|qa|sandbox)\b", re.I)
+RELEASE_BRANCH = re.compile(r"^(release|releases|production|prod|prd|live|stable|deploy|master-prod)(/|$)", re.I)
+PRE_PROD_BRANCH = {"develop", "development", "dev", "staging", "stage", "stg", "next", "canary", "beta", "qa"}
+PLATFORM_FILES = {"vercel.json": "Vercel", "netlify.toml": "Netlify", "render.yaml": "Render", "amplify.yml": "Amplify",
+                  "app.json": "Heroku", "railway.json": "Railway", "railway.toml": "Railway"}
+RELEASE_TOOLS = (".releaserc", ".releaserc.json", ".releaserc.yml", "release.config.js", "release-please-config.json",
+                 ".release-please-manifest.json", ".changeset/config.json", ".goreleaser.yml", ".goreleaser.yaml")
+DEPLOY_DOC = re.compile(r"デプロイ|本番|リリース|反映|\bdeploy|\bproduction\b|\brelease\b", re.I)
+MERGE_REACHES = ("production", "staging", "none", "unknown")
+
+
+def workflow_triggers(text):
+    """workflow の on: から、push の branches・tags、release、手で動かす、を読む。YAML を解かない近似。"""
+    lines = text.splitlines()
+    out = {"branches": [], "tags": False, "release": False, "manual": False, "loc": {}}
+    in_on, on_ind, key, key_ind = False, 0, None, 0
+    for i, raw in enumerate(lines, 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        ind = len(raw) - len(raw.lstrip())
+        t = raw.strip()
+        m = re.match(r"^['\"]?on['\"]?\s*:\s*(.*)$", t)
+        if ind == 0 and m:
+            in_on, on_ind = True, ind
+            rest = m.group(1)
+            if rest:
+                for ev in re.findall(r"[\w_]+", rest):
+                    if ev == "push":
+                        out["branches"].append("*"); out["loc"].setdefault("push", i)
+                    elif ev == "release":
+                        out["release"] = True; out["loc"].setdefault("release", i)
+                    elif ev == "workflow_dispatch":
+                        out["manual"] = True
+                in_on = False
+            continue
+        if in_on and ind == 0:
+            in_on = False
+        if not in_on:
+            continue
+        km = re.match(r"^([\w-]+)\s*:\s*(.*)$", t)
+        if km and ind <= on_ind + 4 and km.group(1) in ("push", "release", "workflow_dispatch", "pull_request", "schedule", "workflow_run"):
+            key, key_ind = km.group(1), ind
+            if key == "release":
+                out["release"] = True; out["loc"].setdefault("release", i)
+            elif key == "workflow_dispatch":
+                out["manual"] = True
+            elif key == "push":
+                out["loc"].setdefault("push", i)
+                if not km.group(2):
+                    out["push_open"] = True
+            continue
+        if key == "push":
+            bm = re.match(r"^(branches|tags)\s*:\s*(.*)$", t)
+            if bm:
+                sub = bm.group(1)
+                inline = re.findall(r"[\w./*-]+", bm.group(2).strip("[]")) if bm.group(2) else []
+                if sub == "tags":
+                    out["tags"] = True; out["loc"].setdefault("tags", i)
+                else:
+                    out["branches"] += inline; out["loc"].setdefault("branches", i)
+                out["_sub"] = sub
+                out.pop("push_open", None)
+                continue
+            im = re.match(r"^-\s*['\"]?([\w./*-]+)['\"]?", t)
+            if im and out.get("_sub") == "branches":
+                out["branches"].append(im.group(1))
+    if out.pop("push_open", False) and not out["branches"] and not out["tags"]:
+        out["branches"].append("*")
+    out.pop("_sub", None)
+    return out
+
+
+def deploy_model(repo, base, ruler=None):
+    """マージした先（base）が本番に直に出るか。物差しの deploy → CI → base の名前 → 置き場所の設定 → リリースの道具、の順に読む。"""
+    ruler = ruler or {}
+    name = re.sub(r"^(refs/heads/|refs/remotes/origin/|origin/)", "", base)
+    exp = ruler.get("deploy")
+    if isinstance(exp, dict) and exp.get("merge_reaches") in MERGE_REACHES:
+        return {"merge_reaches": exp["merge_reaches"], "later": exp.get("later"), "source": "ruler",
+                "how": exp.get("note") or "物差しの deploy に書かれている", "evidence": [], "doc_hints": []}
+    try:
+        files = tree_files(repo, base)
+    except RuntimeError:
+        files = []
+    show = lambda f: git(repo, "show", f"{base}:{f}")
+    found = []  # (merge_reaches, later, how, evidence)
+    for f in files:
+        if not re.match(r"^\.github/workflows/[^/]+\.ya?ml$", f):
+            continue
+        try:
+            text = show(f)
+        except RuntimeError:
+            continue
+        # 実際に動かす行（run: や uses: の中）だけを見る。name: deploy のような名前は手がかりにしない
+        cmd = next(((i, l.strip()) for i, l in enumerate(text.splitlines(), 1)
+                    if DEPLOY_CMD.search(l) and not l.strip().startswith("#")
+                    and not re.match(r"^\s*-?\s*(name|environment|description|concurrency|group)\s*:", l)
+                    and not re.match(r"^\s*[\w-]+\s*:\s*$", l)), None)
+        if not cmd:
+            continue
+        tr = workflow_triggers(text)
+        ev = [{"loc": f"{f}:{cmd[0]}", "text": cmd[1][:80]}]
+        for k in ("branches", "tags", "release", "push"):
+            if k in tr["loc"]:
+                ev.insert(0, {"loc": f"{f}:{tr['loc'][k]}", "text": "on: " + k}); break
+        stage = bool(STAGE_ENV.search(text)) and not PROD_ENV.search(text)
+        hit = [b for b in tr["branches"] if fnmatch.fnmatch(name, b)]
+        if hit:
+            found.append(("staging" if stage else "production", None, f"{f} が {name} への push で動き、deploy する", ev))
+            continue
+        rel = [b for b in tr["branches"] if RELEASE_BRANCH.match(b)]
+        if rel:
+            found.append(("none", f"{rel[0]} に入れたとき", f"{f} は {rel[0]} への push で deploy する", ev))
+        elif tr["tags"]:
+            found.append(("none", "tag を打ったとき", f"{f} は tag の push で deploy する", ev))
+        elif tr["release"]:
+            found.append(("none", "GitHub の release を出したとき", f"{f} は release を出したときに deploy する", ev))
+        elif tr["manual"]:
+            found.append(("none", "workflow を手で動かしたとき", f"{f} は手で動かす deploy", ev))
+    pick = None
+    for want in ("production", "staging", "none"):
+        pick = next((x for x in found if x[0] == want), None)
+        if pick:
+            break
+    source = "ci" if pick else None
+    if not pick and name.lower() in PRE_PROD_BRANCH:
+        pick, source = ("staging", None, f"マージ先の {name} は、本番の前の branch の名前", []), "branch"
+    if not pick and RELEASE_BRANCH.match(name):
+        pick, source = ("production", None, f"マージ先の {name} は、本番の branch の名前", []), "branch"
+    if not pick:
+        plat = [f for f in files if f in PLATFORM_FILES]
+        if plat and name in ("main", "master", "trunk"):
+            pick, source = ("production", None, f"{PLATFORM_FILES[plat[0]]}（{plat[0]}）は、既定では {name} を本番に出す（設定で変えられるので確かめる）",
+                            [{"loc": f"{plat[0]}:1", "text": plat[0]}]), "platform"
+    if not pick:
+        tools = [f for f in files if f in RELEASE_TOOLS or f.startswith(".changeset/")]
+        if tools:
+            pick, source = ("none", "リリースの PR か tag で出すとき", f"リリースの道具（{tools[0]}）がある", [{"loc": f"{tools[0]}:1", "text": tools[0]}]), "tooling"
+    try:
+        remotes = [r for r in git(repo, "for-each-ref", "--format=%(refname:short)", "refs/remotes").split() if "/" in r]
+    except RuntimeError:
+        remotes = []
+    rel_branches = [r for r in remotes if RELEASE_BRANCH.match(r.split("/", 1)[1]) and r.split("/", 1)[1] != name]
+    hints = []
+    for f in [x for x in files if x.lower().endswith((".md", ".mdx")) and (x.count("/") == 0 or x.lower().startswith(("docs/", ".github/")))][:40]:
+        try:
+            for i, l in enumerate(show(f).splitlines(), 1):
+                if DEPLOY_DOC.search(l) and len(hints) < 8:
+                    hints.append({"loc": f"{f}:{i}", "text": l.strip()[:80]})
+        except RuntimeError:
+            continue
+    if not pick:
+        if rel_branches:
+            pick, source = ("none", f"{rel_branches[0]} に入れたとき", f"本番らしい branch（{rel_branches[0]}）がある", []), "branch"
+        else:
+            pick, source = ("unknown", None, "CI・置き場所の設定・branch の名前から読み取れなかった", []), "none"
+    return {"merge_reaches": pick[0], "later": pick[1], "how": pick[2], "source": source, "evidence": pick[3],
+            "release_branches": rel_branches[:5], "doc_hints": hints}
+
+
 RULE_NAMES = {"agents.md", "claude.md", "gemini.md", ".cursorrules", ".windsurfrules", ".clinerules", "review.md",
               "contributing.md", "contributing", "architecture.md", "styleguide.md", "style_guide.md", "conventions.md",
               "codeowners", "copilot-instructions.md", "pull_request_template.md", "development.md", "coding_guidelines.md"}
@@ -1244,6 +1410,10 @@ def cmd_triage(a):
         depth = "standard"; reasons.append(f"全体の形が崩れる兆候があるため、標準まで上げた（{len(dstrong)}件）")
     if signals and DEPTHS.index(depth) < DEPTHS.index("standard") <= DEPTHS.index(ruler.get("depth", {}).get("max", "deep")):
         depth = "standard"; reasons.append(f"守りを弱める兆候があるため、標準まで上げた（{len(signals)}件）")
+    deploy = deploy_model(a.repo, a.base, ruler)
+    ships = kinds & {"code", "migration", "config", "ci"}
+    if deploy["merge_reaches"] == "production" and ships and DEPTHS.index(depth) < DEPTHS.index("standard") <= DEPTHS.index(ruler.get("depth", {}).get("max", "deep")):
+        depth = "standard"; reasons.append(f"マージすると本番に出るため、標準まで上げた（{deploy['how']}）")
     commits = git(a.repo, "log", "--format=%h %s", f"{a.base}..{a.head}").splitlines()
     authors = set(git(a.repo, "log", "--format=%ae", f"{a.base}..{a.head}").split())
     rnd = 1
@@ -1273,7 +1443,7 @@ def cmd_triage(a):
            "policy_signals": policy_signals(a.repo, a.base, ruler, load_history(a.repo)),
            "rule_sources": rule_sources(a.repo, a.base, [r["path"] for r in reviewed]),
            "exemplars": exemplars(a.repo, a.base, [r["path"] for r in reviewed]), "per_file": rows,
-           "design_signals": dsig,
+           "design_signals": dsig, "deploy": deploy,
            "previous": None if not prev else {
                "source": prev_src, "round": prev.get("round", 1), "head": prev.get("head"),
                "findings": prev.get("findings", []),
@@ -1361,8 +1531,8 @@ def grep_refs(repo, ref, name):
     return hits
 
 
-def release_ref(repo, base, ruler):
-    """本番に出ている物と比べる先。物差しの指定 → 最後のリリースの tag → 分からない、の順。"""
+def release_ref(repo, base, ruler, deploy=None):
+    """本番に出ている物と比べる先。物差しの指定 → マージで本番に出るなら base → 本番の branch → 最後のリリースの tag、の順。"""
     r = ruler.get("released_ref")
     if r:
         try:
@@ -1370,6 +1540,10 @@ def release_ref(repo, base, ruler):
             return r, "物差しの released_ref"
         except RuntimeError:
             return None, f"物差しの released_ref（{r}）が見つからない"
+    if deploy and deploy.get("merge_reaches") == "production" and deploy.get("source") in ("ruler", "ci", "branch"):
+        return base, "マージで本番に出るので、base が本番"
+    if deploy and deploy.get("merge_reaches") == "none" and deploy.get("release_branches"):
+        return deploy["release_branches"][0], "本番の branch"
     pat = ruler.get("release_tag_pattern")
     args = ["describe", "--tags", "--abbrev=0"] + (["--match", pat] if pat else []) + [base]
     try:
@@ -1388,7 +1562,7 @@ def exists_at(repo, ref, path, name=None):
 
 def build_index(repo, base, head, ruler):
     rng = f"{base}...{head}"
-    rel, rel_how = release_ref(repo, base, ruler)
+    rel, rel_how = release_ref(repo, base, ruler, deploy_model(repo, base, ruler))
     out = []
     for e in changed_symbols(repo, rng):
         ref = head if e["change"] != "removed" else base
@@ -1729,6 +1903,7 @@ def check(result, ruler, triage=None):
     errs += check_rules_read(result, triage)
     errs += check_no_finding_evidence(result, ruler)
     errs += check_design(result, triage)
+    errs += check_deploy(result, triage)
     for r in result["rule_proposals"]:
         ex = r.get("examples") or {}
         if not ex.get("hit") or not ex.get("safe"):
@@ -1746,6 +1921,10 @@ RUN_RE = re.compile(r"動かし|実行し|試験.*通|テスト.*通|tsc|lint|np
 def check_rules_read(result, triage):
     """集めた決まりを、すべて読んだか当てはまらないかに振り分けたか。"""
     errs = []
+    for r in result.get("rules_read", []):
+        for k in ("applied", "note"):
+            if k in r and not isinstance(r[k], str):
+                errs.append(f"rules_read（{r.get('path')}）: {k} は1つの文字列で書いてください（リストにしない）")
     srcs = (triage or {}).get("rule_sources") or []
     if not srcs:
         return errs
@@ -1827,6 +2006,35 @@ def check_no_finding_evidence(result, ruler):
             errs += check_claim(result["key_fact"], "key_fact")
             if not result["key_fact"].get("impact") or not result["key_fact"].get("why_ok"):
                 errs.append("key_fact に impact（本番で何が変わり、何が変わらないか。本番に出ていない物ならそう書く）と、why_ok（それで問題ないと言える理由）を書いてください")
+    return errs
+
+
+DEPLOY_JA = {"production": "マージすると本番に出る", "staging": "マージすると本番の前の環境に出る",
+             "none": "マージしても本番には出ない", "unknown": "マージのあと本番に出るかは分からない"}
+
+
+def check_deploy(result, triage):
+    """マージのあと本番に出るかを書かせる。出し方で、マージの判断の慎重さが変わるため（2026-12-13 本人の指摘）。"""
+    errs = []
+    depth = result.get("triage", {}).get("depth")
+    if depth == "skip" or (not result.get("deploy") and "deploy" not in (triage or {})):
+        return errs  # triage を渡さない使い方（1.0.0 まで）は、これまでどおり通す
+    d = result.get("deploy")
+    if not isinstance(d, dict) or d.get("merge_reaches") not in MERGE_REACHES or not d.get("how"):
+        return ["deploy に merge_reaches（production・staging・none・unknown）と how（マージのあと、いつ・どうやって本番に出るかを1文）を書いてください。"
+                "triage の deploy が手がかり。分からなければ README・CI・docs を読み、それでも分からなければ unknown"]
+    t = (triage or {}).get("deploy") or {}
+    if t.get("source") in ("ruler", "ci") and t.get("merge_reaches") != d["merge_reaches"] and not d.get("override_reason"):
+        errs.append(f"deploy.merge_reaches が、triage の読み（{t['merge_reaches']}: {t.get('how', '')}）と違います。違うと言うなら override_reason に根拠（file:line）を書いてください")
+    if t.get("merge_reaches") == "unknown" and d["merge_reaches"] != "unknown" and not d.get("loc"):
+        errs.append("triage では出し方が分からなかったのに、deploy に答えを書いています。読んだ場所を deploy.loc（file:line のリスト）に書いてください")
+    for x in d.get("loc") or []:
+        if not isinstance(x, str) or not LOC_RE.fullmatch(x.strip()):
+            errs.append(f"deploy.loc は file:line のリスト: {x}")
+    k = result.get("key_fact") or {}
+    passing = not any(f.get("severity") == "must_fix" for f in result.get("findings", [])) and not waiting(result)
+    if passing and d["merge_reaches"] == "production" and isinstance(k, dict) and isinstance(k.get("level"), int) and k["level"] < 3:
+        errs.append("マージすると本番に出ます。安全の決め手（key_fact）は、道筋をたどる（段3）か動かして確かめる（段4）まで確かめてください")
     return errs
 
 
@@ -2217,6 +2425,22 @@ def conclusion(result, reader):
     return f"## 結論: {head}", line
 
 
+def deploy_line(result):
+    """マージのあと本番に出るか。本番に直に出るのに動かして確かめていなければ、そう添える。"""
+    d = result.get("deploy") or {}
+    if d.get("merge_reaches") not in MERGE_REACHES:
+        return ""
+    how = clip(d.get("how") or "")
+    s = {"production": f"マージすると本番に出ます（根拠: {how}）。",
+         "staging": f"マージすると本番の前の環境に出ます（根拠: {how}）。",
+         "none": f"マージしても本番には出ません" + (f"。本番に出るのは、{clip(d['later'])}です" if d.get("later") else "") + f"（根拠: {how}）。",
+         "unknown": f"マージのあと本番に出るかは分かりませんでした（{how}）。"}[d["merge_reaches"]]
+    k = result.get("key_fact") or {}
+    if result.get("verdict") == "pass" and d["merge_reaches"] == "production" and isinstance(k, dict) and (k.get("level") or 0) < 4:
+        s += "安全の決め手は、動かしては確かめていません。"
+    return s
+
+
 def context_line(result, reader):
     c = result["change"]
     purpose = f"この変更の目的は「{clip(c['purpose'])}」と読みました。"
@@ -2393,7 +2617,7 @@ def render_human(result, reader=None):
     minors = minors[:minor_max] if minor_max is not None else minors
     rules = rules[:rule_max] if rule_max is not None else rules
     head, line = conclusion(result, reader)
-    out = [head, ""] + ([line] if line else []) + [context_line(result, reader)]
+    out = [head, ""] + ([line] if line else []) + [context_line(result, reader)] + ([deploy_line(result)] if deploy_line(result) else [])
     if result.get("overview"):
         out.append(f"全体の見立て: {clip(result['overview'])}。")
     out.append("")
@@ -2638,10 +2862,10 @@ def render_github(result, commentable=None):
           for x in result.get("human_answers") or []]
     cov = result.get("coverage") or []
     s.append(f"- 確かめた範囲: 変えた{len(cov)}ファイルすべて（詳しくは各行のコメント）")
-    if result["verdict"] == "pass":
-        rn = release_note(result)
-        if rn:
-            s.append(f"- 本番: {rn}")
+    dl = deploy_line(result)
+    rn = release_note(result) if result["verdict"] == "pass" else ""
+    if dl or rn:
+        s.append("- 本番: " + "。".join(x.rstrip("。") for x in (dl, rn) if x))
     s.append(f"- 見ていないこと: {clip(result['not_reviewed'][0])}" + (f" ほか{len(result['not_reviewed']) - 1}件" if len(result["not_reviewed"]) > 1 else ""))
     if off:
         s += ["", "<details>", f"<summary>行コメントにできなかった物（{len(off)}件。差分の外の行や、行の無いルール案）</summary>", ""]

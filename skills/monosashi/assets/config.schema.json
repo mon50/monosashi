@@ -151,6 +151,30 @@
     "pr_rule_mining": {
       "type": "boolean",
       "description": "過去の PR のレビューコメントから暗黙のルールの候補を読むか（既定 false）"
+    },
+    "deploy": {
+      "type": "object",
+      "required": [
+        "merge_reaches"
+      ],
+      "description": "マージのあと本番に出るか。スクリプトの読みより先に使う",
+      "properties": {
+        "merge_reaches": {
+          "enum": [
+            "production",
+            "staging",
+            "none",
+            "unknown"
+          ]
+        },
+        "later": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

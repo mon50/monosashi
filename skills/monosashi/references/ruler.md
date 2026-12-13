@@ -26,7 +26,8 @@ repo の設定と利用者の設定が食い違うときは repo を取る。チ
 | `depth` | 下の表 | コースの下限・上限と、大きさの目安 |
 | `round_max` | `3` | 往復の上限 |
 | `reader` | `"auto"` | 人向けの形の読み手。`author`・`reviewer`・`outsider`。`auto` は、範囲の commit がすべて呼んだ人のものなら `author`、ほかは `reviewer` |
-| `released_ref` | 無し | 本番に出ている物と比べる先（例: `origin/production`）。無ければ、base から辿れる最後のリリースの tag を使う |
+| `released_ref` | 無し | 本番に出ている物と比べる先（例: `origin/production`）。無ければ、マージで本番に出る repo では base、本番の branch（`origin/release` など）があればそれ、ほかは base から辿れる最後のリリースの tag を使う |
+| `deploy` | 無し | マージのあと本番に出るか。`{"merge_reaches": "production", "note": "main へのマージで本番に出る"}` のように書く。`merge_reaches` は `production`・`staging`・`none`・`unknown`、`none` なら `later` に本番に出る時。無ければ、スクリプトが CI・base の名前・置き場所の設定・リリースの道具から読む（`triage` の `deploy`） |
 | `release_tag_pattern` | 無し | リリースの tag の形（例: `v*`）。tag で比べるときに使う |
 | `runs_keep_days` | `90` | 手元の結果（`~/.config/monosashi/runs/`）を、レビューしていない日数がこれを超えたら消す。提案の記録（`history/`）は消さない |
 | `proposals` | `true` | 取り入れの提案（方針のルール案）を出すか |
