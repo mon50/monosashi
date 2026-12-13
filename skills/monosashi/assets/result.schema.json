@@ -855,6 +855,43 @@
           }
         }
       }
+    },
+    "deploy": {
+      "type": "object",
+      "required": [
+        "merge_reaches",
+        "how"
+      ],
+      "description": "マージのあと本番に出るか。triage を渡したとき、見送りを除き必ず",
+      "properties": {
+        "merge_reaches": {
+          "enum": [
+            "production",
+            "staging",
+            "none",
+            "unknown"
+          ]
+        },
+        "how": {
+          "type": "string",
+          "description": "いつ・どうやって本番に出るかと、その根拠を1文"
+        },
+        "later": {
+          "type": "string",
+          "description": "none のとき、本番に出る時（例: release ブランチに入れたとき）"
+        },
+        "loc": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "読んだ場所の file:line"
+        },
+        "override_reason": {
+          "type": "string",
+          "description": "triage の読み（CI・物差し）と違う答えにする根拠"
+        }
+      }
     }
   },
   "$defs": {

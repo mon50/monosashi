@@ -31,7 +31,8 @@ def result(**kw):
          "suspicions": [{"what": "2回送らないか", "why_ok": "1か所からしか呼ばない", "proof": claim("呼び出し元は1か所", ["src/a.ts:3"])},
                         {"what": "宛先が空のとき", "why_ok": "手前で止める", "proof": claim("空なら投げる", ["src/a.ts:2"])}],
          "design": {"summary": "送る判断は確定の処理だけにある", "map": {"decisions": [claim("確定のときだけ送る", ["src/a.ts:3"])]},
-                    "from_scratch": {"same": True}}}
+                    "from_scratch": {"same": True}},
+         "deploy": {"merge_reaches": "unknown", "how": "CI にも README にも書かれていない"}}
     r.update(kw)
     return r
 
@@ -1681,3 +1682,84 @@ class TreeFiles(unittest.TestCase):
             (repo / n).parent.mkdir(parents=True, exist_ok=True); (repo / n).write_text("x\n", encoding="utf-8")
         sh(repo, "add", "."); sh(repo, "commit", "-qm", "b")
         self.assertEqual(sorted(m.tree_files(str(repo), "main")), sorted(names))
+
+
+class Deploy(unittest.TestCase):
+    """マージのあと本番に出るかを、CI・branch の名前・置き場所の設定から読む（2026-12-13 本人の指摘）。"""
+
+    def _repo(self, files, branch="main"):
+        t = tempfile.mkdtemp()
+        g = lambda *a: subprocess.run(["git", "-C", t, *a], check=True, capture_output=True)
+        g("init", "-q", "-b", branch); g("config", "user.email", "a@b"); g("config", "user.name", "a")
+        for k, v in dict({"src/a.ts": "export const a = 1;\n"}, **files).items():
+            Path(t, k).parent.mkdir(parents=True, exist_ok=True); Path(t, k).write_text(v)
+        g("add", "."); g("commit", "-qm", "b")
+        return t
+
+    DEPLOY_MAIN = "name: deploy\non:\n  push:\n    branches: [main]\njobs:\n  deploy:\n    environment: production\n    steps:\n      - run: npx wrangler deploy\n"
+
+    def test_push_to_main_deploys(self):
+        t = self._repo({".github/workflows/deploy.yml": self.DEPLOY_MAIN})
+        d = m.deploy_model(t, "main")
+        self.assertEqual((d["merge_reaches"], d["source"]), ("production", "ci"))
+        self.assertEqual([e["loc"] for e in d["evidence"]], [".github/workflows/deploy.yml:4", ".github/workflows/deploy.yml:9"])
+        named_only = "name: deploy\non:\n  push:\n    branches: [main]\njobs:\n  t:\n    steps:\n      - run: npm test\n"
+        self.assertEqual(m.deploy_model(self._repo({".github/workflows/deploy.yml": named_only}), "main")["merge_reaches"], "unknown")
+        self.assertEqual(m.release_ref(t, "main", {}, d)[0], "main")
+
+    def test_list_style_branches_and_tags(self):
+        wf = "on:\n  push:\n    branches:\n      - 'release/**'\njobs:\n  d:\n    steps:\n      - run: fly deploy\n"
+        d = m.deploy_model(self._repo({".github/workflows/cd.yml": wf}), "main")
+        self.assertEqual((d["merge_reaches"], d["later"]), ("none", "release/** に入れたとき"))
+        wf = "on:\n  push:\n    tags: ['v*']\njobs:\n  d:\n    steps:\n      - run: npm publish\n"
+        d = m.deploy_model(self._repo({".github/workflows/rel.yml": wf}), "main")
+        self.assertEqual((d["merge_reaches"], d["later"]), ("none", "tag を打ったとき"))
+
+    def test_ci_without_deploy_is_not_evidence(self):
+        wf = "on:\n  push:\n    branches: [main]\njobs:\n  t:\n    steps:\n      - run: npm test\n"
+        self.assertEqual(m.deploy_model(self._repo({".github/workflows/test.yml": wf}), "main")["merge_reaches"], "unknown")
+
+    def test_branch_names_and_platform(self):
+        self.assertEqual(m.deploy_model(self._repo({}, branch="develop"), "develop")["merge_reaches"], "staging")
+        d = m.deploy_model(self._repo({"vercel.json": "{}"}), "main")
+        self.assertEqual((d["merge_reaches"], d["source"]), ("production", "platform"))
+        self.assertNotEqual(m.release_ref(self._repo({"vercel.json": "{}"}), "main", {}, d)[0], "main")  # 弱い手がかりでは比べる先を変えない
+
+    def test_ruler_wins(self):
+        t = self._repo({".github/workflows/deploy.yml": self.DEPLOY_MAIN})
+        d = m.deploy_model(t, "main", {"deploy": {"merge_reaches": "none", "later": "毎週の手での出荷", "note": "main は検証環境"}})
+        self.assertEqual((d["merge_reaches"], d["source"], d["later"]), ("none", "ruler", "毎週の手での出荷"))
+
+    def test_triage_raises_course_when_merge_deploys(self):
+        t = self._repo({".github/workflows/deploy.yml": self.DEPLOY_MAIN})
+        g = lambda *a: subprocess.run(["git", "-C", t, *a], check=True, capture_output=True)
+        g("checkout", "-qb", "pr"); Path(t, "src/a.ts").write_text("export const a = 2;\n"); g("commit", "-qam", "p")
+        out = subprocess.run([sys.executable, str(ROOT / "skills/monosashi/scripts/monosashi.py"), "triage", "--repo", t, "--base", "main", "--head", "pr"],
+                             capture_output=True, text=True, env=dict(os.environ, MONOSASHI_HOME=tempfile.mkdtemp()))
+        tri = json.loads(out.stdout)
+        self.assertEqual(tri["deploy"]["merge_reaches"], "production")
+        self.assertEqual(tri["suggested_depth"], "standard")
+        self.assertTrue(any("本番に出る" in r for r in tri["reasons"]))
+
+    def test_check_deploy(self):
+        tri = {"deploy": {"merge_reaches": "production", "source": "ci", "how": "deploy.yml が main への push で deploy"}}
+        r = result(deploy={"merge_reaches": "none", "how": "出ない"})
+        self.assertTrue(any("override_reason" in e for e in m.check_deploy(r, tri)))
+        r["deploy"]["override_reason"] = "README.md:12 に、main は検証環境と書いてある"
+        self.assertEqual(m.check_deploy(r, tri), [])
+        unk = {"deploy": {"merge_reaches": "unknown", "source": "none"}}
+        self.assertTrue(any("deploy.loc" in e for e in m.check_deploy(result(deploy={"merge_reaches": "none", "how": "x"}), unk)))
+        self.assertEqual(m.check_deploy(result(deploy={"merge_reaches": "none", "how": "x", "loc": ["README.md:3"]}), unk), [])
+        weak = result(deploy={"merge_reaches": "production", "how": "x"}, key_fact=dict(result()["key_fact"], level=2, loc=["src/a.ts:3"]))
+        self.assertTrue(any("段3" in e for e in m.check_deploy(weak, tri)))
+        self.assertTrue(any("merge_reaches" in e for e in m.check_deploy(result(deploy=None), tri)))
+        self.assertEqual(m.check_deploy(result(deploy=None), {}), [])  # triage を渡さない使い方は、これまでどおり
+
+    def test_render_lines(self):
+        r = result(verdict="pass", deploy={"merge_reaches": "production", "how": "deploy.yml が main への push で deploy する"},
+                   key_fact=dict(result()["key_fact"], level=3))
+        out = m.render_human(r)
+        self.assertIn("マージすると本番に出ます（根拠: deploy.yml が main への push で deploy する）。安全の決め手は、動かしては確かめていません。", out)
+        r = result(verdict="pass", deploy={"merge_reaches": "none", "how": "rel.yml は tag の push で deploy する", "later": "tag を打ったとき"})
+        self.assertIn("マージしても本番には出ません。本番に出るのは、tag を打ったときです（根拠: rel.yml は tag の push で deploy する）。", m.render_human(r))
+        self.assertIn("- 本番: マージしても本番には出ません", m.render_github(r)["summary"])

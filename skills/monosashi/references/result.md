@@ -33,6 +33,7 @@
 | `design` | 標準とフルでは必ず。`summary`（全体の形の見立て、3行まで）、`map`（`owners` 状態の持ち主・`decisions` 判断の場所・`boundaries` 外のデータを確かめる所。1行以上）、`from_scratch`（`same` と、false なら `shape` と数の入った `reduces`）。triage の `design_signals` があれば、どのコースでも `signals_checked` に `{loc, status: issue か ok, note}` で全件。短くでは `signals_checked` だけでよい（人向けの形に「全体の形」は出ない） | 変更が全体の形に合うかを、好みでなく場所と数で示すため |
 | `rules_read` | triage の `rule_sources` をすべて。`{path, status: read か not_applicable, applied（当てはまった決まり）, note（当てはまらない理由）}` | repo 固有の決まりを読んだかを、読む人が確かめられるため |
 | `not_reviewed` | 判定に響く順に、見ていないこと | 人が「AI が見たはず」と思い込まないため |
+| `deploy` | 見送りを除き必ず（triage を渡したとき）。`merge_reaches`（`production` マージで本番に出る・`staging` 本番の前の環境に出る・`none` マージでは出ない・`unknown` 分からない）、`how`（いつ・どうやって本番に出るかと、その根拠を1文）、`later`（`none` のとき、本番に出る時。例: release ブランチに入れたとき）、`loc`（読んだ場所）。triage の `deploy` が手がかり。triage が CI や物差しから読んだ答えと変えるなら `override_reason`。triage が分からなかったのに答えを書くなら `loc` | 出し方で、マージの判断の慎重さが変わるため。マージで本番に出るなら、マージが最後の関門になる（2026-12-13 本人の指摘） |
 | `overview` | 2回目以降は必ず。PR 全体が目的にまだ合っているか、直し方が場当たりでないかを1〜3行 | 範囲を前回からの差分に絞っても、全体を見る目を落とさないため |
 | `previous` | 2回目以降は必ず。前回の指摘を `resolved`（直った）か `carried_over`（残っている）に、前回の同じ原因の場所を `systemic` に `{finding, loc, status: fixed か remaining}` で書く | 言われた所だけを直して、同じ原因のほかの場所が残るのを見落とさないため |
 | `round` / `round_basis` | `round` は triage の値を写す。`round_basis`（往復に数えたかの根拠）は `validate --triage` が写すので、自分では書かない | rebase で中身が変わらないのに往復が増え、上限で止まるのを防ぎ、その判断を後から確かめられるようにするため（2026-12-09） |
@@ -109,6 +110,11 @@
     },
     "from_scratch": { "same": true }
   },
+  "deploy": {
+    "merge_reaches": "production",
+    "how": ".github/workflows/deploy.yml が main への push で本番に deploy する",
+    "loc": [".github/workflows/deploy.yml:4"]
+  },
   "checked_aspects": ["仕様との一致", "2度押し", "ほかの返金の入口"],
   "unchecked_aspects": ["権限（この変更は触れていない）"],
   "pre_existing": ["src/billing/refund.ts:6 返金の送信が失敗しても、返金済みとして記録する"],
@@ -116,7 +122,7 @@
 }
 ```
 
-マージしてよいときは、`findings` に `must_fix` が無く、`key_fact` と `pass_reasons` と `suspicions` を書く。
+マージしてよいときは、`findings` に `must_fix` が無く、`key_fact` と `pass_reasons` と `suspicions` を書く。マージで本番に出る（`deploy.merge_reaches` が `production`）なら、`key_fact` は段3以上にする（`validate` が確かめる）。段4に届かなければ、結論に「動かしては確かめていません」と出る。
 
 問題ないと言える理由（`why_ok`）の種類は決めない。漏れがあると困るため、型にはめず、その変更で本当に言える理由を書く。よくある形の例（これに限らない）:
 
